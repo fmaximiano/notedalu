@@ -1,0 +1,33 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "terrazzo",
+  "axes": "light/geometric-sans/warm",
+  "hero": "none (app)",
+  "nav": "kept: Streamlit top nav, filters in the sidebar",
+  "footer": "none",
+  "imagery": "none",
+  "photos": [],
+  "entry": "home leads with the leader on the ink band",
+  "fingerprint": "ink band leader + ruled facts / steps on rules / spec sheet / leader card + ruled runners-up / plate cards",
+  "sections": [
+   "home: leader band, steps on rules, contribution chart",
+   "compare: spec sheet",
+   "weights: share bar, group panels",
+   "scores: heatmap, editor",
+   "ranking: leader card, runners-up on rules, charts, tables",
+   "summary: plate cards with ruled specs",
+   "items: tabs, forms"
+  ],
+  "signature": "the spec sheet ruled in ink, each value carrying its score",
+  "waived": [
+   "72",
+   "39b"
+  ],
+  "prompt": "redesign https://notedalu.up.railway.app/",
+  "date": "2026-12-11"
+ }
+]
