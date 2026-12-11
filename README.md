@@ -87,6 +87,7 @@ app.py                  interface Streamlit (páginas, gráficos, estado)
 notedalu/data.py        base inicial de notebooks e grupos de especificações
 notedalu/scoring.py     leitura das fichas, critérios, notas, ranking (sem Streamlit)
 notedalu/storage.py     persistência em disco e formato de backup
+notedalu/ui/            sistema visual: tokens.css (fonte única de cores e fontes), base.css, app.css
 tests/                  testes do modelo de decisão e testes de fumaça da interface
 ```
 

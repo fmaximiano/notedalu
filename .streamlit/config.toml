@@ -1,19 +1,38 @@
+# Tema "Terrazzo". As cores espelham notedalu/ui/tokens.css (convertidas de OKLCH para hex);
+# tests/test_theme.py confere que os dois não se afastam.
 [theme]
 base = "light"
-primaryColor = "#3157D5"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F6FA"
-textColor = "#172033"
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap, sans-serif"
-headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap, sans-serif"
-baseRadius = "0.65rem"
-borderColor = "#E3E7EF"
+primaryColor = "#0f0d0b"            # --color-ink: controles são tinta
+backgroundColor = "#f5f1eb"         # --color-paper
+secondaryBackgroundColor = "#e9e4dc" # --color-paper-2
+textColor = "#0f0d0b"               # --color-ink
+linkColor = "#0f0d0b"               # --color-ink
+borderColor = "#79736d"             # --color-field
+dataframeBorderColor = "#c5c0b8"    # --color-rule
+dataframeHeaderBackgroundColor = "#e9e4dc" # --color-paper-2
+codeBackgroundColor = "#e9e4dc"     # --color-paper-2
+redColor = "#a03313"                # --color-bad
+greenColor = "#005e49"              # --color-good
+redBackgroundColor = "#f8dfd3"      # --color-bad-soft
+greenBackgroundColor = "#d2ebe1"    # --color-good-soft
+orangeBackgroundColor = "#f6dbcf"   # --color-accent-soft
+orangeTextColor = "#a03313"         # --color-bad
+blueBackgroundColor = "#e9e4dc"     # --color-paper-2
+blueTextColor = "#0f0d0b"           # --color-ink
+font = "Onest:https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700&display=swap, sans-serif"
+headingFont = "Syne:https://fonts.googleapis.com/css2?family=Syne:wght@700&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&display=swap, monospace"
+headingFontWeights = [700, 700, 700, 700, 700, 700]
+baseRadius = "none"
+buttonRadius = "none"
 showWidgetBorder = true
-linkColor = "#3157D5"
+linkUnderline = true
+showSidebarBorder = true
 
 [theme.sidebar]
-backgroundColor = "#F7F8FB"
-secondaryBackgroundColor = "#FFFFFF"
+backgroundColor = "#e9e4dc"         # --color-paper-2
+secondaryBackgroundColor = "#fefdfb" # --color-plate
+borderColor = "#79736d"             # --color-field
 
 [server]
 headless = true
