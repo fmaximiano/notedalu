@@ -1108,7 +1108,8 @@ inject_css()
 CTX = build_context()
 
 PAGES = {
-    "home": st.Page(lambda: page_home(CTX), title="Início", icon=":material/home:", url_path="inicio", default=True),
+    # A página padrão é servida em "/" (o Streamlit ignora o url_path dela); "/inicio" é a rota oculta abaixo.
+    "home": st.Page(lambda: page_home(CTX), title="Início", icon=":material/home:", default=True),
     "compare": st.Page(lambda: page_compare(CTX), title="Comparar", icon=":material/compare_arrows:", url_path="comparar"),
     "weights": st.Page(lambda: page_weights(CTX), title="Pesos", icon=":material/tune:", url_path="pesos"),
     "scores": st.Page(lambda: page_scores(CTX), title="Notas", icon=":material/grading:", url_path="notas"),
@@ -1119,8 +1120,11 @@ PAGES = {
 LEGACY_PAGES = {"comparativo": "compare", "pesos": "weights", "notas": "scores", "ranking": "ranking",
                 "itens": "items", "resumo": "summary", "inicio": "home"}
 
+# "/inicio" (links antigos e favoritos) leva à página inicial, sem aparecer na navegação.
+HOME_ALIAS = st.Page(lambda: st.switch_page(PAGES["home"]), title="Início", url_path="inicio", visibility="hidden")
+
 render_sidebar(CTX)
-navigation = st.navigation(list(PAGES.values()), position="top")
+navigation = st.navigation(list(PAGES.values()) + [HOME_ALIAS], position="top")
 legacy = st.query_params.get("page")
 if legacy in LEGACY_PAGES:
     del st.query_params["page"]
