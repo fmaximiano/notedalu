@@ -22,7 +22,7 @@
   --color-bad: oklch(48% 0.15 36); --color-bad-soft: oklch(92% 0.032 45);
   --color-score-low: oklch(80% 0.085 40); --color-score-mid: oklch(97.5% 0.006 82); --color-score-high: oklch(80% 0.07 175);
   --color-missing: oklch(88% 0.008 80);
-  --color-hover: oklch(91% 0.03 245);
+  --color-hover: oklch(88% 0.06 300);
   --color-field: oklch(56% 0.012 70);
   --color-group-1: oklch(60% 0.115 70); --color-group-2: oklch(44% 0.085 250); --color-group-3: oklch(64% 0.085 170);
   --color-group-4: oklch(76% 0.1 95); --color-group-5: oklch(62% 0.1 15); --color-group-6: oklch(40% 0.06 135);

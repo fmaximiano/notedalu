@@ -365,9 +365,10 @@ def score_key() -> None:
             '<span class="ttl">Cor da nota</span>'
             '<span class="rule"><span class="ramp"></span>'
             '<span class="ticks"><span>0 · pior</span><span>5</span><span>10 · melhor</span></span></span>'
-            '<span class="txt">Rosa: abaixo de 5. Quase branco: perto de 5. Verde: acima de 5. '
-            'Quanto mais forte a cor, mais longe do meio.</span>'
-            '<span class="na"><i class="nd-key na"></i>Cinza (?): dado ausente, intervalo de 0 a 10 com projeção 5</span></div>')
+            '<ul class="keys"><li><i class="nd-key lo"></i>Rosa: abaixo de 5</li>'
+            '<li><i class="nd-key hi"></i>Verde: acima de 5</li>'
+            '<li><i class="nd-key na"></i>Cinza (?): dado ausente</li></ul>'
+            '<span class="hint">Quanto mais forte a cor, mais longe de 5. Dado ausente vale de 0 a 10, com projeção 5.</span></div>')
 
 
 def callout(text: str, kind: str = "info") -> None:
