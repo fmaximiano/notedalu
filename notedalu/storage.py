@@ -1,4 +1,4 @@
-"""Persistência do estado em disco (JSON), formato de backup e migração ao carregar."""
+"""Persistência do estado em disco (JSON) e formato de backup."""
 from __future__ import annotations
 
 import hashlib
@@ -9,11 +9,11 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import migration
+from . import estado
 
-SCHEMA_VERSION = migration.STATE_VERSION
+SCHEMA_VERSION = estado.STATE_VERSION
 STATE_KEYS = ("inventory", "excluidos", "perfil", "perfis", "requirements", "referencias", "ajustes",
-              "historico_ajustes", "modelo_ativo", "legado", "migracao")
+              "historico_ajustes")
 
 
 def data_file() -> Optional[Path]:
@@ -49,21 +49,36 @@ def mtime() -> float:
 
 
 def load() -> tuple[Optional[dict], float, Optional[str]]:
-    """(estado v3, mtime, erro). Em erro, o estado é None e o arquivo NÃO deve ser sobrescrito."""
+    """(estado, mtime, erro). Em erro, o estado é None e o arquivo NÃO deve ser sobrescrito."""
     path = data_file()
     if not path or not path.exists():
         return None, 0.0, None
     try:
         with path.open(encoding="utf-8") as fh:
             raw = json.load(fh)
-        state, _ = migration.migrate(raw)
+        state = estado.read_state(raw)
         return state, path.stat().st_mtime, None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return None, 0.0, f"Não foi possível ler {path}: {exc}. Nada foi sobrescrito."
 
 
+def is_current() -> bool:
+    """O arquivo salvo já está no formato atual e com referência de preços válida? (Senão, regrava na próxima vez.)"""
+    path = data_file()
+    if not path or not path.exists():
+        return True
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # ilegível: nunca é regravado automaticamente
+    if not isinstance(raw, dict) or int(raw.get("versao", 0) or 0) < SCHEMA_VERSION:
+        return False
+    state = estado.read_state(raw)
+    return (raw.get("referencias") or {}) == state["referencias"]
+
+
 def _backup_before_upgrade(path: Path) -> Optional[Path]:
-    """Copia o arquivo de formato antigo antes da primeira gravação no formato novo (uma cópia por conteúdo)."""
+    """Guarda cópia intacta de um arquivo gravado em formato antigo antes de regravá-lo (uma cópia por conteúdo)."""
     try:
         raw = path.read_bytes()
         version = json.loads(raw.decode("utf-8")).get("versao", 0) if raw.strip().startswith(b"{") else 0
@@ -104,6 +119,6 @@ def to_backup(state: dict) -> dict:
 
 
 def parse_backup(obj) -> dict:
-    """Aceita o backup atual (v3), o anterior (v2) ou o formato antigo (lista de notebooks); devolve estado v3."""
-    state, _ = migration.migrate(obj)
-    return state
+    """Aceita qualquer backup do Note da Lu (inclusive formatos antigos) e devolve o estado atual.
+    Usa a referência de preços do backup; se faltar ou for inválida, calcula pela base restaurada."""
+    return estado.read_state(obj)
