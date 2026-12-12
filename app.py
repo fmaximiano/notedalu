@@ -786,7 +786,7 @@ def page_compare(ctx) -> None:
     if not ctx.rows:
         st.info("Escolha ao menos um notebook em Notebooks em análise, no menu lateral.")
         return
-    tab_specs, tab_duel = st.tabs([":material/table_chart: Especificações", ":material/swords: Duelo entre dois"])
+    tab_specs, tab_duel = st.tabs([":material/table_chart: Especificações", ":material/swords: Duelo"])
     with tab_specs:
         c1, c2, c3 = st.columns([1.1, 1.4, 1], vertical_alignment="bottom", gap="medium")
         view = c1.segmented_control("Ficha", ["Essencial", "Completa"], default="Essencial", required=True, key="cmp_view")
