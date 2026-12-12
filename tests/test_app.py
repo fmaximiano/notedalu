@@ -28,9 +28,25 @@ def test_pages_render(page):
 
 def test_requirement_moves_items_to_the_end():
     at = run_page("ranking")
-    at.number_input(key="req_min_ram").set_value(16).run()
+    at.selectbox(key="req_min_ram").set_value(16).run()
     assert not at.exception
     assert at.session_state.requirements["min_ram"] == 16
+    status = [str(h.proto.body) for h in at.get("html") if "nd-req-status on" in str(h.proto.body)]
+    assert status and "RAM de 16 GB ou mais" in status[0]
+
+
+def test_remove_item_and_reset_data_do_not_crash():
+    at = run_page("itens")
+    victim = at.session_state.inventory[0]["Modelo / configuração"]
+    at.selectbox(key="remove_item").set_value(victim).run()
+    at.checkbox(key="confirm_remove").check().run()
+    next(b for b in at.button if b.label == "Remover").click().run()
+    assert not at.exception
+    assert victim not in [r["Modelo / configuração"] for r in at.session_state.inventory]
+    at.checkbox(key="confirm_reset").check().run()
+    next(b for b in at.button if b.label == "Restaurar dados originais").click().run()
+    assert not at.exception
+    assert victim in [r["Modelo / configuração"] for r in at.session_state.inventory]
 
 
 def test_weight_slider_updates_weights():

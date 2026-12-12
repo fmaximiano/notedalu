@@ -6,7 +6,7 @@ Aplicação em **Python + Streamlit** para comparar notebooks, definir requisito
 
 | Página | Para quê |
 |---|---|
-| **Início** | Situação da decisão (líder, margem, preços faltando), roteiro em 5 passos e panorama do ranking. |
+| **Início** | Situação da decisão (líder, margem, preços faltando), roteiro em 5 passos e o ranking atual numa lista enxuta. |
 | **Comparar** | Ficha lado a lado (essencial ou completa), colunas em ordem de ranking, células coloridas pela nota do critério; aba **Duelo** compara dois notebooks critério a critério, em pontos do total. |
 | **Pesos** | Peso de 0 a 10 por critério, distribuição da importância por grupo, perfis prontos e personalizados, nota para dados ausentes. |
 | **Notas** | Mapa de calor de todas as notas, regra de cada critério e ajuste manual (com indicação do que é manual ou ausente). |
@@ -14,7 +14,7 @@ Aplicação em **Python + Streamlit** para comparar notebooks, definir requisito
 | **Resumo** | Um cartão por notebook: resumo, specs-chave, pontos fortes/fracos relativos e links. |
 | **Equipamentos** | Lista, edição rápida de preços e links, cadastro/edição completo (inclusive “novo a partir de outro”), backup e restauração. |
 
-A barra lateral fica disponível em todas as páginas: **perfil de pesos**, **notebooks em análise** e **requisitos mínimos** (preço máximo, RAM, teto de RAM, SSD, peso, tamanho de tela, carga via USB‑C, RJ‑45).
+O menu lateral fica disponível em todas as páginas: **perfil de pesos**, **notebooks em análise** e **requisitos mínimos** (preço máximo, RAM, teto de RAM, SSD, peso, tamanho de tela, carga via USB‑C, RJ‑45), sempre visíveis e com um resumo do que está ativo e de quantos notebooks não atendem.
 
 ## Modelo de decisão
 
@@ -52,8 +52,8 @@ O cadastro aceita os campos **CPU PassMark (multi)** e **CPU PassMark (single)**
 
 - As alterações (notebooks, pesos, perfis, requisitos e notas manuais) são **salvas automaticamente** em `NOTEDALU_DATA_DIR/estado.json` (padrão `.data/`). Sessões abertas em paralelo se sincronizam ao interagir.
 - `NOTEDALU_PERSIST=0` desliga a gravação em disco (tudo fica só na sessão).
-- **Equipamentos → Backup** baixa/restaura um JSON completo. O formato antigo (lista de notebooks) também é aceito.
-- **Equipamentos → Backup → Restaurar dados originais** volta à base embutida.
+- **Equipamentos**, aba **Backup**, baixa/restaura um JSON completo. O formato antigo (lista de notebooks) também é aceito.
+- **Equipamentos**, aba **Backup**, **Restaurar dados originais** volta à base embutida.
 
 ## Executar localmente
 
@@ -91,4 +91,4 @@ notedalu/ui/            sistema visual: tokens.css (fonte única de cores e font
 tests/                  testes do modelo de decisão e testes de fumaça da interface
 ```
 
-Links de anúncios e fontes técnicas de cada notebook ficam na ficha (grupo *Compra* e *Observações e fontes*). Preços não vêm cadastrados: informe-os em **Equipamentos → Preços**.
+Links de anúncios e fontes técnicas de cada notebook ficam na ficha (grupo *Compra* e *Observações e fontes*). Preços não vêm cadastrados: informe-os em **Equipamentos**, aba **Preços**.
