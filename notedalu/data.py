@@ -8,9 +8,8 @@ GROUPS = {
     "Identificação": ["Marca", "Modelo / configuração", "Código / SKU", "Ano/geração aproximada", "Sistema operacional"],
     "Compra": ["Preço atual (R$)", "Link do anúncio", "Garantia informada"],
     "Processador e gráficos": [
-        "CPU", "Família / geração CPU", "Arquitetura CPU", "Núcleos", "P-cores", "E-cores", "LP E-cores", "Threads",
-        "Clock base / referência (GHz)", "Turbo máx. (GHz)", "Cache L3 (MB)", "CPU PassMark (multi)", "CPU PassMark (single)",
-        "NPU", "GPU", "GPU integrada", "GPU dedicada",
+        "CPU", "CPU PassMark (multi)", "CPU PassMark (single)", "Família / geração CPU", "Arquitetura CPU", "Núcleos", "P-cores",
+        "E-cores", "LP E-cores", "Threads", "Clock base / referência (GHz)", "Turbo máx. (GHz)", "Cache L3 (MB)", "NPU", "GPU", "GPU integrada", "GPU dedicada",
     ],
     "Memória": [
         "RAM instalada (GB)", "Tipo RAM", "Velocidade RAM", "Configuração RAM", "RAM soldada", "Slots RAM físicos",
@@ -43,11 +42,17 @@ NUMERIC_FIELDS = {
 URL_FIELDS = {"Link do anúncio", "Fonte técnica principal", "Fonte complementar"}
 LONG_TEXT_FIELDS = {"Resumo", "Destaques objetivos", "Limitações / ressalvas", "Armazenamento máx./observação"}
 
+# Rótulos amigáveis para campos cujo nome interno (chave no backup) é pouco claro.
+FIELD_LABELS = {
+    "CPU PassMark (multi)": "PassMark multicore (CPU Mark)",
+    "CPU PassMark (single)": "PassMark single core (Single Thread)",
+}
+
 # Dicas exibidas no formulário de cadastro.
 FIELD_HELP = {
     "Preço atual (R$)": "Aceita 3499, 3.499,90 ou 3499.90.",
-    "CPU PassMark (multi)": "Nota 'Average CPU Mark' em cpubenchmark.net. Deixe vazio para estimar pelo nome da CPU.",
-    "CPU PassMark (single)": "Nota 'Single Thread Rating' em cpubenchmark.net.",
+    "CPU PassMark (multi)": "Nota 'CPU Mark' (multicore) da página da CPU em cpubenchmark.net. Vazio = referência interna ou estimativa pelo nome.",
+    "CPU PassMark (single)": "Nota 'Single Thread Rating' (single core) da página da CPU em cpubenchmark.net. Vazio = referência interna ou estimativa.",
     "GPU": "GPU usada na pontuação. Vazio = dedicada, se houver; senão, a integrada.",
     "Dual-channel de fábrica": "Comece com Sim ou Não. Afeta RAM e GPU integrada.",
     "Brilho (nits)": "Número. Se houver variação (\"220 ou 250\"), o menor valor é usado.",
