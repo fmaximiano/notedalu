@@ -12,7 +12,7 @@ Aplicação em **Python + Streamlit** para comparar notebooks, definir requisito
 | **Notas** | Mapa de calor de todas as notas, regra de cada critério e ajuste manual (com indicação do que é manual ou ausente). |
 | **Ranking** | Pódio, composição da nota por grupo, nota técnica (sem preço), requisitos, robustez entre perfis e gráfico de custo-benefício (fronteira de Pareto). |
 | **Resumo** | Um cartão por notebook: resumo, specs-chave, pontos fortes/fracos relativos e links. |
-| **Equipamentos** | Lista, edição rápida de preços e links, cadastro/edição completo (inclusive “novo a partir de outro”), backup e restauração. |
+| **Equipamentos** | Tabela editável (marcar/desmarcar em análise, editar preço, CPU, PassMark, RAM, SSD, tela e peso, remover com confirmação), edição rápida de preços e links, cadastro/edição completo (inclusive “novo a partir de outro”), backup e restauração. |
 
 O menu lateral fica disponível em todas as páginas: **perfil de pesos**, **notebooks em análise** e **requisitos mínimos** (preço máximo, RAM, teto de RAM, SSD, peso, tamanho de tela, carga via USB‑C, RJ‑45), sempre visíveis e com um resumo do que está ativo e de quantos notebooks não atendem.
 
@@ -46,7 +46,7 @@ A regra completa de cada critério aparece na página **Notas** e no “?” de 
 
 ### Processador
 
-O cadastro aceita os campos **CPU PassMark (multi)** e **CPU PassMark (single)** (valores de [cpubenchmark.net](https://www.cpubenchmark.net)). Sem eles, o app usa uma referência interna para as CPUs da base e, para outras, uma estimativa pelo nome (indicada como estimativa na página Notas).
+O cadastro (formulário e tabela) aceita **PassMark multicore** e **PassMark single core** (campos `CPU PassMark (multi)` e `CPU PassMark (single)` no backup) (valores de [cpubenchmark.net](https://www.cpubenchmark.net)). Sem eles, o app usa uma referência interna para as CPUs da base e, para outras, uma estimativa pelo nome (indicada como estimativa na página Notas).
 
 ## Persistência e backup
 

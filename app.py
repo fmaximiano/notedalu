@@ -4,17 +4,19 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 from types import SimpleNamespace
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from notedalu import editing
 from notedalu import scoring as sc
 from notedalu import storage
 from notedalu import ui
 from notedalu.data import (
-    FIELD_HELP, GROUPS, LONG_TEXT_FIELDS, MODEL_COL, NOTEBOOKS, NUMERIC_FIELDS, PRICE_COL, SPEC_COLUMNS, URL_FIELDS,
+    FIELD_HELP, FIELD_LABELS, GROUPS, LONG_TEXT_FIELDS, MODEL_COL, NOTEBOOKS, NUMERIC_FIELDS, PRICE_COL, SPEC_COLUMNS, URL_FIELDS,
 )
 
 st.set_page_config(page_title="Note da Lu, comparador de notebooks", page_icon=":material/laptop:", layout="wide",
@@ -179,17 +181,30 @@ def cb_reset_weights() -> None:
     toast("Pesos padrão restaurados.", ":material/restart_alt:")
 
 
-def cb_remove_item(short: str) -> None:
-    """Remove o notebook escolhido. Em callback porque também limpa os widgets de confirmação."""
+def cb_items_table(names: list[str], key: str) -> None:
+    """Aplica na hora o que foi editado na tabela de cadastrados; remoções aguardam confirmação."""
     ss = st.session_state
-    victim = ss.get("remove_item")
-    if not victim or not ss.get("confirm_remove"):
-        return
-    ss.inventory = [r for r in ss.inventory if str(r[MODEL_COL]) != victim]
-    ss.overrides.pop(victim, None)
-    ss.excluded.discard(victim)
-    ss.remove_item, ss.confirm_remove = None, False
-    toast(f"“{short.get(victim, victim)}” removido.", ":material/delete:")
+    ss.excluded, errors, deleted = editing.apply_table_changes(ss.inventory, ss.overrides, ss.excluded, names, ss.get(key) or {})
+    ss.table_error = ("Não reconhecido: " + ", ".join(errors) + ". Use, por exemplo, 3.499,90.") if errors else None
+    ss.pending_removal = deleted or ss.get("pending_removal", [])
+    ss.epoch += 1  # a tabela renasce a partir do cadastro já atualizado
+
+
+def cb_confirm_removal(short: dict) -> None:
+    ss = st.session_state
+    victims = set(ss.pop("pending_removal", []))
+    ss.inventory = [r for r in ss.inventory if str(r[MODEL_COL]) not in victims]
+    for victim in victims:
+        ss.overrides.pop(victim, None)
+    ss.excluded -= victims
+    ss.epoch += 1
+    toast(", ".join(f"“{short.get(v, v)}”" for v in victims) + (" removidos." if len(victims) > 1 else " removido."),
+          ":material/delete:")
+
+
+def cb_cancel_removal() -> None:
+    st.session_state.pending_removal = []
+    st.session_state.epoch += 1
 
 
 def cb_reset_data() -> None:
@@ -261,10 +276,14 @@ def group_legend(groups) -> str:
 
 
 def score_key() -> None:
-    """Legenda das cores de nota, numa linha própria (fora do parágrafo, para não quebrar no meio)."""
-    st.html('<div class="nd-legend nd-scorekey"><span><i class="nd-key hi"></i>nota alta</span>'
-            '<span><i class="nd-key mid"></i>intermediária</span><span><i class="nd-key lo"></i>nota baixa</span>'
-            '<span><i class="nd-key na"></i>dado ausente (nota padrão)</span></div>')
+    """Legenda das cores de nota: uma régua contínua de 0 a 10 com o meio neutro, mais o cinza de dado ausente."""
+    st.html('<div class="nd-scale" role="note" aria-label="Como ler as cores das notas">'
+            '<span class="ttl">Cor da nota</span>'
+            '<span class="rule"><span class="ramp"></span>'
+            '<span class="ticks"><span>0 · pior</span><span>5</span><span>10 · melhor</span></span></span>'
+            '<span class="txt">Rosa: abaixo de 5. Quase branco: perto de 5. Verde: acima de 5. '
+            'Quanto mais forte a cor, mais longe do meio.</span>'
+            '<span class="na"><i class="nd-key na"></i>Cinza: dado ausente (recebe a nota padrão)</span></div>')
 
 
 def callout(text: str, kind: str = "info") -> None:
@@ -279,9 +298,25 @@ def status_chip(ok: bool, pending: str = "") -> str:
     return "" if ok else chip(f"Não atende: {pending}", "bad")
 
 
-def config_of(name: str) -> str:
-    parts = name.split(" — ", 1)
-    return parts[1] if len(parts) == 2 else ""
+def config_of(row: dict) -> str:
+    """Configuração montada a partir dos dados cadastrados: CPU / RAM / SSD / GPU dedicada (se houver)."""
+    parts = []
+    cpu = str(row.get("CPU") or "").strip()
+    if cpu and not sc.is_unknown(cpu):
+        cpu = re.sub(r"^(Intel|AMD|Apple|Qualcomm)\s+", "", cpu, flags=re.I)
+        cpu = re.sub(r"^Core\s+(?=i\d-)", "", cpu, flags=re.I)  # "Core i5-1335U" -> "i5-1335U"
+        parts.append(cpu)
+    ram = sc.number_field(row, "RAM instalada (GB)")
+    if ram:
+        parts.append(f"{fmt_value(float(ram))} GB RAM")
+    ssd = sc.number_field(row, "SSD instalado (GB)")
+    if ssd:
+        tb = ssd / 1024 if ssd % 1024 == 0 else ssd / 1000  # 1024 GB e 1000 GB são ambos "1 TB" no anúncio
+        parts.append(f"{fmt_value(float(tb))} TB SSD" if ssd >= 1000 else f"{fmt_value(float(ssd))} GB SSD")
+    gpu = str(row.get("GPU dedicada") or "").strip()
+    if gpu and not sc.is_unknown(gpu) and not sc.norm(gpu).startswith(("não", "nao")):
+        parts.append(re.sub(r"^(NVIDIA|AMD)\s+(GeForce\s+)?", "", gpu, flags=re.I))
+    return " / ".join(parts)
 
 
 def plot(fig: go.Figure, key: str | None = None) -> None:
@@ -445,7 +480,7 @@ def leader_band(ctx, leader: dict | None, n: int, priced: int) -> str:
                 f'<p class="cfg">Revise os requisitos mínimos no menu lateral.</p></div>{facts_html}</section>')
     name = leader["name"]
     return (f'<section class="nd-band"><div><p class="who">Líder atual</p>'
-            f'<p class="name">{esc(ctx.short.get(name, name))}</p><p class="cfg">{esc(config_of(name))}</p>'
+            f'<p class="name">{esc(ctx.short.get(name, name))}</p><p class="cfg">{esc(config_of(ctx.by_name[name]))}</p>'
             f'<p class="fig">{fmt_score(leader["score"])}<small>de 100</small></p></div>{facts_html}</section>')
 
 
@@ -498,7 +533,7 @@ def ranking_list(ctx) -> str:
         flag = "" if r["Atende"] else f' <span class="nd-chip bad">não atende: {esc(r["Pendências"])}</span>'
         rows.append(
             f'<li class="{"" if r["Atende"] else "out"}"><span class="pos">{r["Posição"]}º</span>'
-            f'<span class="who"><b>{esc(ctx.short[name])}</b> <span class="cfg">{esc(config_of(name))}</span>{flag}</span>'
+            f'<span class="who"><b>{esc(ctx.short[name])}</b> <span class="cfg">{esc(config_of(ctx.by_name[name]))}</span>{flag}</span>'
             f'<span class="bar" aria-hidden="true"><i style="width:{max(0.0, min(100.0, float(r["Nota"]))):.1f}%"></i></span>'
             f'<span class="val">{fmt_score(r["Nota"])}</span></li>')
     return f'<ol class="nd-ranklist">{"".join(rows)}</ol>'
@@ -511,7 +546,7 @@ def spec_table_html(ctx, columns: list[str]) -> str:
     for name in names:
         r = rank.loc[name]
         status = "" if r["Atende"] else '<div><span class="nd-chip bad">não atende</span></div>'
-        head.append(f'<th scope="col"><div class="nd-h-name">{esc(ctx.short[name])}</div><div class="nd-h-sub">{esc(config_of(name))}</div>'
+        head.append(f'<th scope="col"><div class="nd-h-name">{esc(ctx.short[name])}</div><div class="nd-h-sub">{esc(config_of(ctx.by_name[name]))}</div>'
                     f'<div class="nd-h-score"><b>{r["Posição"]}º</b> lugar, nota <b>{fmt_score(r["Nota"])}</b></div>{status}</th>')
     body = []
     wanted = set(columns)
@@ -721,8 +756,7 @@ def scores_heatmap(ctx) -> go.Figure:
                   xgap=2, ygap=2, hovertemplate="<b>%{y}</b><br>%{x}<br>%{customdata}<br>Nota: <b>%{z:.1f}</b><extra></extra>")
     fig = go.Figure()
     fig.add_heatmap(z=known_z, zmin=0, zmax=10, colorscale=[[0, ui.color("score-low")], [0.5, ui.color("score-mid")], [1, ui.color("score-high")]],
-                    colorbar=dict(title=dict(text="nota", side="top"), thickness=10, len=0.45, tickvals=[0, 5, 10], y=0.75),
-                    **common)
+                    showscale=False, **common)  # a legenda é a régua de score_key(), igual à da página Comparar
     fig.add_heatmap(z=missing_z, zmin=0, zmax=10, colorscale=[[0, MISSING_BG], [1, MISSING_BG]], showscale=False, **common)
     fig.update_layout(height=27 * len(keys) + 150, margin=dict(l=10, r=10, t=10, b=10),
                       xaxis=dict(side="top", tickangle=0, automargin=True, tickfont=dict(size=11)), yaxis=dict(automargin=True))
@@ -760,8 +794,9 @@ def page_scores(ctx) -> None:
     if not ctx.rows:
         st.info("Escolha ao menos um notebook em Notebooks em análise, no menu lateral.")
         return
+    score_key()
     plot(scores_heatmap(ctx), key="scores_heatmap")
-    st.caption("✎ marca nota manual. ? e fundo cinza marcam dado ausente, que recebe a nota padrão. "
+    st.caption("✎ marca nota manual. ? marca dado ausente, que recebe a nota padrão. "
                "Critérios com peso 0 aparecem, mas não entram no ranking.")
 
     st.subheader("Revisar ou ajustar um critério")
@@ -879,7 +914,7 @@ def page_ranking(ctx) -> None:
                 f'<div><dt>Dados conhecidos</dt><dd>{r["Dados conhecidos"]}%</dd></div></dl>')
         cards.append(
             f'<div class="nd-pod{" first" if i == 0 else ""}"><div class="pos">{medals[i]}</div>'
-            f'<div class="name">{esc(ctx.short[name])}</div><div class="cfg">{esc(config_of(name))}</div>'
+            f'<div class="name">{esc(ctx.short[name])}</div><div class="cfg">{esc(config_of(ctx.by_name[name]))}</div>'
             f'<div class="sc">{fmt_score(r["Nota"])} <span>de 100</span></div>{meta}'
             + '<div class="nd-chips">' + "".join(chip("+ " + g, "good") for g in good)
             + "".join(chip("− " + b, "bad") for b in bad) + "</div></div>")
@@ -961,7 +996,7 @@ def ranking_table_html(ctx) -> str:
     for _, r in rank.iterrows():
         name = r["Notebook"]
         cells = [f'<td class="num">{r["Posição"]}º</td>',
-                 f'<th scope="row">{"✕ " if not r["Atende"] else ""}{esc(ctx.short[name])}<span class="sub">{esc(config_of(name))}</span></th>',
+                 f'<th scope="row">{"✕ " if not r["Atende"] else ""}{esc(ctx.short[name])}<span class="sub">{esc(config_of(ctx.by_name[name]))}</span></th>',
                  f'<td class="num score"><span class="bar"><i style="width:{max(0.0, min(100.0, float(r["Nota"]))):.1f}%"></i></span>'
                  f'{fmt_score(r["Nota"])}</td>',
                  f'<td class="num">{fmt_score(r["Nota técnica"])}</td>']
@@ -1067,7 +1102,7 @@ def page_summary(ctx) -> None:
         links = [(lbl, safe_url(row.get(col))) for lbl, col in (("Ver anúncio", "Link do anúncio"), ("Ver ficha técnica", "Fonte técnica principal"))]
         cards.append(
             f'<div class="nd-card{"" if r["Atende"] else " out"}"><div class="nd-card-head"><div class="nd-rank">{r["Posição"]}º</div>'
-            f'<div><div class="nd-card-title">{esc(ctx.short[name])}</div><div class="nd-card-sub">{esc(config_of(name))}</div></div>'
+            f'<div><div class="nd-card-title">{esc(ctx.short[name])}</div><div class="nd-card-sub">{esc(config_of(ctx.by_name[name]))}</div></div>'
             f'<div class="nd-score">{fmt_score(r["Nota"])}<small>de 100</small></div></div>'
             + (f'<div>{status_chip(False, r["Pendências"])}</div>' if not r["Atende"] else "") +
             f'<p>{esc(str(summary))}</p>'
@@ -1142,21 +1177,45 @@ def page_items(ctx) -> None:
     t_list, t_prices, t_form, t_backup = st.tabs([":material/list: Cadastrados", ":material/sell: Preços",
                                                   ":material/edit: Cadastrar / editar", ":material/save: Backup"])
     with t_list:
+        names = [str(r[MODEL_COL]) for r in ctx.inventory]
         overview = pd.DataFrame([{
-            "Notebook": ctx.short[str(r[MODEL_COL])], "Configuração": config_of(str(r[MODEL_COL])),
-            "Preço": sc.fmt_brl(sc.number_field(r, PRICE_COL)) if sc.number_field(r, PRICE_COL) else "N/D", "CPU": r.get("CPU"),
-            "RAM (GB)": sc.number_field(r, "RAM instalada (GB)"), "SSD (GB)": sc.number_field(r, "SSD instalado (GB)"),
-            "Tela (pol.)": known(r.get("Tela (pol.)")) or "N/D", "Peso (kg)": known(r.get("Peso (kg)")) or "N/D",
             "Em análise": str(r[MODEL_COL]) not in ss.excluded,
+            "Notebook": ctx.short[str(r[MODEL_COL])], "Configuração": config_of(r),
+            "Preço (R$)": sc.fmt_num(sc.number_field(r, PRICE_COL), 2) if sc.number_field(r, PRICE_COL) else "",
+            "CPU": "" if sc.is_unknown(r.get("CPU")) else str(r.get("CPU")),
+            **{label: sc.number_field(r, field) for label, field in editing.TABLE_NUMBERS.items()},
         } for r in ctx.inventory])
-        st.dataframe(overview, hide_index=True, width="stretch",
-                     column_config={"Em análise": st.column_config.CheckboxColumn(help="Escolha quem entra nas análises no menu lateral.")})
-        with st.expander("Remover um notebook", icon=":material/delete:"):
-            victim = st.selectbox("Notebook", ctx.all_names, format_func=lambda n: ctx.short[n], key="remove_item", index=None,
-                                  placeholder="Escolha…")
-            confirm = st.checkbox("Confirmo a remoção (não dá para desfazer, exceto restaurando um backup).", key="confirm_remove")
-            st.button("Remover", type="primary", disabled=not (victim and confirm), icon=":material/delete:",
-                      on_click=cb_remove_item, args=(ctx.short,))
+        key = f"ed_items_{ss.epoch}"
+        st.data_editor(
+            overview, hide_index=True, width="stretch", key=key, num_rows="delete",
+            on_change=cb_items_table, args=(names, key), disabled=["Notebook", "Configuração"],
+            column_config={
+                "Em análise": st.column_config.CheckboxColumn(help="Marque ou desmarque quem entra nas análises."),
+                "Notebook": st.column_config.TextColumn(pinned=True),
+                "Configuração": st.column_config.TextColumn(help="Montada a partir de CPU, RAM, SSD e GPU dedicada cadastradas."),
+                "Preço (R$)": st.column_config.TextColumn(help="Ex.: 3.499,90 ou 3499. Vazio = sem preço."),
+                "CPU": st.column_config.TextColumn(help="Ex.: Intel Core i5-1335U."),
+                "PassMark multi": st.column_config.NumberColumn(format="%d", min_value=0, step=1,
+                                                                help=FIELD_HELP["CPU PassMark (multi)"]),
+                "PassMark single": st.column_config.NumberColumn(format="%d", min_value=0, step=1,
+                                                                 help=FIELD_HELP["CPU PassMark (single)"]),
+                "RAM (GB)": st.column_config.NumberColumn(format="%d", min_value=0, step=1),
+                "SSD (GB)": st.column_config.NumberColumn(format="%d", min_value=0, step=1),
+                "Tela (pol.)": st.column_config.NumberColumn(format="%.1f", min_value=0),
+                "Peso (kg)": st.column_config.NumberColumn(format="%.2f", min_value=0),
+            })
+        st.caption("Dê dois cliques numa célula para editar; a mudança vale na hora. Para remover, marque a linha pela "
+                   "borda esquerda e use a lixeira no canto da tabela. Demais campos e o nome: aba Cadastrar / editar.")
+        if ss.get("table_error"):
+            st.error(ss.table_error)
+        pending = [n for n in ss.get("pending_removal", []) if n in ctx.by_name]
+        if pending:
+            listed = ", ".join(f"“{ctx.short[n]}”" for n in pending)
+            callout(f"<b>Remover {esc(listed)}?</b> Não dá para desfazer, exceto restaurando um backup.", "warn")
+            c1, c2, _ = st.columns([1, 1, 3])
+            c1.button("Remover", type="primary", icon=":material/delete:", on_click=cb_confirm_removal, args=(ctx.short,),
+                      key="confirm_removal")
+            c2.button("Cancelar", on_click=cb_cancel_removal, key="cancel_removal")
 
     with t_prices:
         st.caption("Atualize preços e links de uma vez. O preço é o único critério relativo: a opção mais barata recebe 10.")
@@ -1216,7 +1275,7 @@ def page_items(ctx) -> None:
                    "Informe o **PassMark** da CPU (cpubenchmark.net) para uma nota de processador precisa.")
         with st.form(f"item_form_{prefix}", border=False):
             for group, cols in GROUPS.items():
-                with st.expander(group, expanded=group in {"Identificação", "Compra"}):
+                with st.expander(group, expanded=group in {"Identificação", "Compra", "Processador e gráficos"}):
                     grid = st.columns(2)
                     for i, col in enumerate(cols):
                         value = "" if base is None else form_value(base.get(col, "N/D"))
@@ -1226,7 +1285,7 @@ def page_items(ctx) -> None:
                         if col in LONG_TEXT_FIELDS:
                             target.text_area(col, value=value, key=f"{prefix}{col}", help=FIELD_HELP.get(col), height=90)
                         else:
-                            target.text_input(col, value=value, key=f"{prefix}{col}", help=FIELD_HELP.get(col))
+                            target.text_input(FIELD_LABELS.get(col, col), value=value, key=f"{prefix}{col}", help=FIELD_HELP.get(col))
             st.form_submit_button("Salvar notebook", type="primary", icon=":material/save:", width="stretch",
                                   on_click=save_item, args=(original,))
 

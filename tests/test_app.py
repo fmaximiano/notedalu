@@ -38,8 +38,8 @@ def test_requirement_moves_items_to_the_end():
 def test_remove_item_and_reset_data_do_not_crash():
     at = run_page("itens")
     victim = at.session_state.inventory[0]["Modelo / configuração"]
-    at.selectbox(key="remove_item").set_value(victim).run()
-    at.checkbox(key="confirm_remove").check().run()
+    at.session_state["pending_removal"] = [victim]
+    at.run()
     next(b for b in at.button if b.label == "Remover").click().run()
     assert not at.exception
     assert victim not in [r["Modelo / configuração"] for r in at.session_state.inventory]
