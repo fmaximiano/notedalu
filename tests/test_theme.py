@@ -15,7 +15,7 @@ def test_config_colors_mirror_tokens():
 
 
 def test_group_labels_are_readable():
-    for i in range(1, 8):
+    for i in range(1, 10):
         background = ui.color(f"group-{i}")
         assert ui.contrast(background, ui.color(ui.text_on(background))) >= 4.5
 

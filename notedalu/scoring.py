@@ -773,6 +773,8 @@ def normalize_item(row: dict, columns: list[str]) -> dict:
         item[col] = value
     if is_unknown(item.get("GPU")):
         item["GPU"] = resolved_gpu(item)
+    if row.get("ID"):
+        item["ID"] = row["ID"]  # identificador estável (modelo v2)
     return item
 
 

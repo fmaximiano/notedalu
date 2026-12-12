@@ -6,54 +6,61 @@ Aplicação em **Python + Streamlit** para comparar notebooks, definir requisito
 
 | Página | Para quê |
 |---|---|
-| **Início** | Situação da decisão (líder, margem, preços faltando), roteiro em 5 passos e o ranking atual numa lista enxuta. |
-| **Comparar** | Ficha lado a lado (essencial ou completa), colunas em ordem de ranking, células coloridas pela nota do critério; aba **Duelo** compara dois notebooks critério a critério, em pontos do total. |
-| **Pesos** | Peso de 0 a 10 por critério, distribuição da importância por grupo, perfis prontos e personalizados, nota para dados ausentes. |
-| **Notas** | Mapa de calor de todas as notas, regra de cada critério e ajuste manual (com indicação do que é manual ou ausente). |
-| **Ranking** | Pódio, composição da nota por grupo, nota técnica (sem preço), requisitos, robustez entre perfis e gráfico de custo-benefício (fronteira de Pareto). |
-| **Resumo** | Um cartão por notebook: resumo, specs-chave, pontos fortes/fracos relativos e links. |
-| **Equipamentos** | Tabela editável (marcar/desmarcar em análise, editar preço, CPU, PassMark, RAM, SSD, tela e peso, remover com confirmação), edição rápida de preços e links, cadastro/edição completo (inclusive “novo a partir de outro”), backup e restauração. |
+| **Início** | Recomendação (ou o motivo de não haver uma), custos completos, estados de elegibilidade, roteiro em 5 passos e o ranking atual. |
+| **Comparar** | Ficha lado a lado com a nota de cada linha (✎ manual, ≈ estimativa ou referência, ? ausente); aba **Duelo** decompõe a diferença entre dois notebooks em pontos exatos (a soma das barras é a diferença dos totais). |
+| **Pesos** | Perfil (duplicar, salvar, renomear, restaurar, excluir), **O que importa** (grupos de 0 a 100, % efetivo, pontos máximos, impacto nos três primeiros), **Ajuste fino** (um grupo por vez, pesos locais de 0 a 10 com rótulos, % final, regra, exemplo de ganho e fonte), **Preferências** (metas, faixas, tabelas, curvas e referências de preço, com prévia antes de aplicar) e **Comparar perfis**. |
+| **Notas** | Mapa de calor com intervalo e origem de cada nota; ajuste manual por perfil ou geral, com simulação antes de gravar, volta à regra automática e histórico. |
+| **Ranking** | Recomendação × líder técnico, liderança incerta, empates, pódio, pontos por grupo com intervalo do total, tabela completa, robustez entre os 8 perfis e custo-benefício (só custos completos). |
+| **Resumo** | Detalhe por notebook: estado, custo, intervalo, cobertura, origem do peso, o que confirmar primeiro e a tabela item a item (peso local, peso final, nota, intervalo, pontos, origem). |
+| **Equipamentos** | Tabela editável, preços e custos (frete, custos indispensáveis, descontos), cadastro completo, backup, exportação no formato anterior e restauração. |
 
-O menu lateral fica disponível em todas as páginas: **perfil de pesos**, **notebooks em análise** e **requisitos mínimos** (preço máximo, RAM, teto de RAM, SSD, peso, tamanho de tela, carga via USB‑C, RJ‑45), sempre visíveis e com um resumo do que está ativo e de quantos notebooks não atendem.
+O menu lateral traz o **perfil** (o mesmo seletor da página Pesos), os **notebooks em análise** e os **Requisitos mínimos**, que só existem ali: custo total máximo, RAM, teto de RAM, padrões DDR aceitos, SSD, peso, tela, recarga pelo USB‑C (qualquer ou adequada), RJ‑45, monitores externos (quantidade, modo de conexão aceito, tela interna ligada), ABNT2, teclado numérico, condição (somente novo), sistema e licença, garantia mínima.
 
-## Modelo de decisão
+## Modelo de decisão v2
 
-1. **Requisitos mínimos** são eliminatórios: quem não atende continua visível, mas vai para o fim do ranking.
-2. **Notas (0–10)** usam **escalas absolutas** com âncoras explícitas — uma diferença pequena na ficha gera uma diferença pequena na nota.
-3. **Pesos (0–10)** expressam prioridades.
-4. **Nota final (0–100)** = média das notas ponderada pelos pesos.
+Código: `notedalu/model.py` (sem Streamlit). Versões: modelo `2.0`, curvas `2.0-2026.12`, formato do estado `3`.
 
-Regras gerais:
+**Notas absolutas.** Cada item vira nota de 0 a 10 por curvas (pares valor → nota, interpolação linear, limitadas às pontas) ou tabelas de preferência. Nenhuma nota depende do mínimo, do máximo ou da média da seleção: incluir ou tirar um notebook não muda a nota dos demais. Curvas e tabelas são editáveis por perfil (Pesos › Preferências).
 
-- cada característica é contada **uma vez** (16:10 só em *Proporção*; Thunderbolt, vídeo e carga via USB‑C formam um único critério; tipo de RAM e dual-channel formam *Velocidade da RAM*);
-- quando a ficha traz alternativas (“Wi‑Fi 5 ou Wi‑Fi 6”, “220 ou 250 nits”, “TN ou IPS”), vale a **pior hipótese**;
-- dado ausente (“N/D”, “Não informado”, “Não confirmado”) **não** é tratado como “Não”: recebe a nota configurável de dado ausente (padrão 4, levemente conservadora);
-- **preço** é o único critério relativo: a opção mais barata entre as analisadas recebe 10 e as demais `10 × (menor preço ÷ preço)²`;
-- a coluna **Dados conhecidos** mostra quanto do peso de cada notebook está apoiado em informação real.
+**Incerteza explícita.** Cada nota é um intervalo [mín, máx] com projeção central. Dado ausente vale [0, 10], projeção 5; alternativas na ficha (“220 ou 250 nits”) viram o intervalo entre a pior e a melhor; estimativas por modelo têm tolerância declarada (CPU ±15%, GPU ±30%). O total também tem intervalo, e a **cobertura** mostra quanto do peso está apoiado em dados confirmados.
 
-| Grupo | Critério | Base da nota |
-|---|---|---|
-| Preço | Preço | relativo ao mais barato |
-| Desempenho | Processador | PassMark (60% multinúcleo + 40% núcleo único, escala log) |
-| Desempenho | Gráficos (GPU) | estimativa de 3DMark Time Spy; iGPU Intel considera a CPU e se a RAM é dual-channel |
-| Memória | RAM instalada · Velocidade da RAM · Teto de RAM (upgrade) | GB · tipo + canais · maior RAM alcançável oficialmente |
-| Armazenamento | SSD instalado · Expansão | GB · slots M.2 livres / baia 2,5" |
-| Tela | Resolução · Proporção · Painel · Brilho · Cores · Hz | linhas verticais · 16:10/3:2 · OLED > IPS > WVA > TN · nits · equivalente sRGB · Hz |
-| Conectividade | Webcam · Wi‑Fi · USB‑C · RJ‑45 | resolução · geração (−0,7 para 1×1) · TB/USB4 ou vídeo + carga · possui/não |
-| Mobilidade e construção | Bateria · Peso · Construção | Wh · kg · metal / misto / plástico |
+**Pesos em dois níveis.**
 
-A regra completa de cada critério aparece na página **Notas** e no “?” de cada controle em **Pesos**. Qualquer nota pode ser ajustada manualmente; ao editar a especificação de origem, a nota manual daquele critério é descartada.
+```
+W_i     = (G_g / ΣG dos grupos ativos) × (p_i / Σp do grupo)
+pontos_i = 10 × W_i × nota_i            total = Σ pontos_i (0 a 100)
+técnica  = 10 × Σ_{i≠preço} W_i × nota_i / (1 − W_preço)
+```
 
-### Processador
+Item com peso 0, suspenso ou a configurar sai do grupo; grupo sem item efetivo sai da conta (com aviso). Itens já garantidos por um requisito (RJ‑45, ABNT2, teclado numérico, sistema com licença de fábrica, RAM futura coberta pela RAM mínima etc.) ficam **suspensos**, com contribuição zero e a mensagem “Já exigido em Requisitos mínimos”; a suspensão é decidida por regras, nunca pelos dados da amostra.
 
-O cadastro (formulário e tabela) aceita **PassMark multicore** e **PassMark single core** (campos `CPU PassMark (multi)` e `CPU PassMark (single)` no backup) (valores de [cpubenchmark.net](https://www.cpubenchmark.net)). Sem eles, o app usa uma referência interna para as CPUs da base e, para outras, uma estimativa pelo nome (indicada como estimativa na página Notas).
+**Preço.** Custo = preço + frete + custos indispensáveis − descontos confirmados. Nota = 10 − 5 × (custo − A) ÷ (B − A), limitada a 0–10, com referências A (nota 10) e B (nota 5) definidas pelo usuário (há sugestão pelos percentis 25 e 75 da base, que só vale após confirmar). Sem A e B, o preço fica fora da conta. Custo incompleto concorre, mas não pode ser recomendado.
+
+**Elegibilidade em três estados.** *Atende*, *A confirmar* (falta comprovar algo exigido) e *Não atende*. Nota manual nunca comprova requisito.
+
+**Ordem e recomendação.** Estado, depois total; empates exatos são desfeitos por cobertura, menor custo completo e ID estável. A recomendação é o primeiro apto com custo completo; o líder técnico aparece quando é outro. *Liderança incerta* sinaliza que o pior caso do 1º fica abaixo do melhor caso de outro apto.
+
+**Perfis prontos (8).** Equilibrado, Escritório com dois monitores, Custo-benefício, Mobilidade, Trabalho / produtividade, Desempenho, Tela e multimídia, Expansão / longevidade. São propostas iniciais de preferência, não resultados empíricos. O perfil Escritório sugere requisitos (2 monitores, 16 GB, 512 GB, Windows) que só valem se o usuário clicar em aplicar: trocar de perfil nunca altera os requisitos.
+
+**Notas manuais** são gravadas por versão do modelo, perfil (ou todos), equipamento (ID) e critério, com histórico. Editar a especificação de origem descarta a nota manual dependente (registrada no histórico).
+
+## Migração do formato anterior
+
+Ao abrir um estado salvo pelo app anterior (formato 2, pesos de 0 a 10 por critério):
+
+1. o arquivo antigo é copiado ao lado, uma vez por conteúdo, antes da primeira gravação no formato novo: `estado.v2-backup-<hash>.json`;
+2. o estado é convertido (idempotente: migrar de novo não muda nada), mas o **ranking anterior continua valendo**: a página **Migração** reproduz o ranking v1, mostra a conversão dos pesos (critérios mantidos e os que mudaram de significado, que só herdam o peso se marcados) e a prévia no v2;
+3. o modelo v2 só passa a valer com **Adotar o modelo v2**. Notas manuais de preço e de critérios que mudaram de significado não migram e ficam no histórico.
+
+**Para reverter:** baixe *Exportar no formato anterior (v2)* (Equipamentos › Backup ou página Migração) e restaure-o numa versão anterior do app, ou recoloque o arquivo `estado.v2-backup-….json` como `estado.json` e volte ao commit anterior. O formato antigo não guarda perfis v2, requisitos novos nem notas manuais por perfil.
 
 ## Persistência e backup
 
-- As alterações (notebooks, pesos, perfis, requisitos e notas manuais) são **salvas automaticamente** em `NOTEDALU_DATA_DIR/estado.json` (padrão `.data/`). Sessões abertas em paralelo se sincronizam ao interagir.
+- As alterações são **salvas automaticamente** em `NOTEDALU_DATA_DIR/estado.json` (padrão `.data/`). Sessões abertas em paralelo se sincronizam ao interagir.
+- Se o arquivo não puder ser lido, o app abre a base padrão em **somente leitura** e não grava nada por cima.
 - `NOTEDALU_PERSIST=0` desliga a gravação em disco (tudo fica só na sessão).
-- **Equipamentos**, aba **Backup**, baixa/restaura um JSON completo. O formato antigo (lista de notebooks) também é aceito.
-- **Equipamentos**, aba **Backup**, **Restaurar dados originais** volta à base embutida.
+- O menu lateral avisa quando o diretório de dados parece efêmero (Railway sem volume, `/tmp`).
+- **Equipamentos › Backup** baixa e restaura o JSON completo (aceita também o formato anterior e a lista antiga de notebooks) e volta à base embutida.
 
 ## Executar localmente
 
@@ -85,10 +92,13 @@ O container usa automaticamente a porta `$PORT`.
 ```
 app.py                  interface Streamlit (páginas, gráficos, estado)
 notedalu/data.py        base inicial de notebooks e grupos de especificações
-notedalu/scoring.py     leitura das fichas, critérios, notas, ranking (sem Streamlit)
-notedalu/storage.py     persistência em disco e formato de backup
+notedalu/model.py       modelo de decisão v2: curvas, tabelas, critérios, perfis, requisitos, ranking (sem Streamlit)
+notedalu/migration.py   migração do estado (formato 2 → 3), conversão de pesos, ranking v1 e exportação no formato anterior
+notedalu/editing.py     edição pela tabela e registro de notas manuais com histórico
+notedalu/scoring.py     leitura das fichas e motor v1 (mantido para reproduzir o ranking anterior)
+notedalu/storage.py     persistência em disco, cópia do arquivo antigo e formato de backup
 notedalu/ui/            sistema visual: tokens.css (fonte única de cores e fontes), base.css, app.css
 tests/                  testes do modelo de decisão e testes de fumaça da interface
 ```
 
-Links de anúncios e fontes técnicas de cada notebook ficam na ficha (grupo *Compra* e *Observações e fontes*). Preços não vêm cadastrados: informe-os em **Equipamentos**, aba **Preços**.
+Links de anúncios e fontes técnicas de cada notebook ficam na ficha (grupo *Compra* e *Observações e fontes*). Preços não vêm cadastrados: informe-os em **Equipamentos**, aba **Preços e custos**.
