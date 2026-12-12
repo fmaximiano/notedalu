@@ -255,3 +255,9 @@ table.nd-robust td.win { background: var(--color-accent-soft); color: var(--colo
 [data-testid="stSliderThumbValue"] p { font-family: var(--font-outlier); font-weight: 500; font-variant-numeric: tabular-nums; }
 strong, b, [data-testid="stMarkdownContainer"] strong, [data-testid="stMarkdownContainer"] b { font-weight: 700; }
 [data-testid="stExpander"] summary { padding-inline: var(--space-sm); }
+/* Caixas do "?": o Streamlit põe margin-bottom negativa no markdown interno, o que deixa a caixa mais baixa que o texto e,
+ * com overflow:auto, desenha barra de rolagem em sistemas com barras fixas (Windows). Zera a margem e só rola se o texto for longo de fato. */
+[data-testid="stTooltipContent"] { max-height: min(60vh, 24rem); max-width: min(32rem, 90vw); line-height: 1.45; }
+[data-testid="stTooltipContent"] [data-testid="stMarkdownContainer"],
+[data-testid="stTooltipContent"] > div { margin-bottom: 0 !important; }
+[data-testid="stTooltipContent"] p:last-child { margin-bottom: 0; }
