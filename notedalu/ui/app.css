@@ -227,6 +227,7 @@ table.nd-rt thead th { font-weight: 500; color: var(--color-ink-2); border-botto
 table.nd-rt thead th[title] { text-decoration: underline dotted; text-underline-offset: 0.2em; cursor: help; }
 table.nd-rt tbody th { font-weight: 700; min-width: 12rem; }
 table.nd-rt tbody th .sub { display: block; font-weight: 400; color: var(--color-muted); }
+table.nd-rt td .sub { display: block; font-size: var(--step--1, 0.85em); color: var(--color-muted); white-space: normal; }
 table.nd-rt .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 table.nd-rt td.score { min-width: 10rem; font-weight: 700; }
 table.nd-rt td.score .bar { display: inline-block; width: 6rem; margin-right: var(--space-xs); vertical-align: middle; }
@@ -261,8 +262,8 @@ table.nd-robust td.win { background: var(--color-accent-soft); color: var(--colo
   [data-testid^="stBaseButton"]:active, [data-testid="stPopoverButton"]:active { transform: none; }
 }
 [data-testid="stButtonGroup"] button p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-[data-testid="stSliderThumbValue"] { background: var(--color-plate); padding-inline: var(--space-3xs); }
-[data-testid="stSliderThumbValue"] p { font-family: var(--font-outlier); font-weight: 500; font-variant-numeric: tabular-nums; }
+[data-testid="stSliderThumbValue"] { background: var(--color-plate); padding-inline: var(--space-3xs); white-space: nowrap; }
+[data-testid="stSliderThumbValue"] p { font-family: var(--font-outlier); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; word-break: keep-all; }
 strong, b, [data-testid="stMarkdownContainer"] strong, [data-testid="stMarkdownContainer"] b { font-weight: 700; }
 [data-testid="stExpander"] summary { padding-inline: var(--space-sm); }
 /* Caixas do "?": o Streamlit põe margin-bottom negativa no markdown interno, o que deixa a caixa mais baixa que o texto e,

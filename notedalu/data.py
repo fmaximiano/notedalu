@@ -6,10 +6,14 @@ PRICE_COL = "Preço atual (R$)"
 # Ordem e agrupamento das especificações exibidas na ficha e no comparativo.
 GROUPS = {
     "Identificação": ["Marca", "Modelo / configuração", "Código / SKU", "Ano/geração aproximada", "Sistema operacional"],
-    "Compra": ["Preço atual (R$)", "Link do anúncio", "Garantia informada"],
+    "Compra": [
+        "Preço atual (R$)", "Frete (R$)", "Custos indispensáveis (R$)", "Detalhe dos custos", "Descontos confirmados (R$)",
+        "Link do anúncio", "Condição", "Licença do sistema", "Garantia informada", "Suporte (modalidade)",
+    ],
     "Processador e gráficos": [
-        "CPU", "CPU PassMark (multi)", "CPU PassMark (single)", "Família / geração CPU", "Arquitetura CPU", "Núcleos", "P-cores",
-        "E-cores", "LP E-cores", "Threads", "Clock base / referência (GHz)", "Turbo máx. (GHz)", "Cache L3 (MB)", "NPU", "GPU", "GPU integrada", "GPU dedicada",
+        "CPU", "CPU PassMark (multi)", "CPU PassMark (single)", "Eficiência da CPU (E)", "Eficiência da CPU — protocolo", "Família / geração CPU", "Arquitetura CPU", "Núcleos", "P-cores",
+        "E-cores", "LP E-cores", "Threads", "Clock base / referência (GHz)", "Turbo máx. (GHz)", "Cache L3 (MB)", "NPU", "GPU", "GPU integrada", "GPU dedicada", "GPU Time Spy Graphics (medido)", "GPU TGP (W)",
+        "GPU TGP com Dynamic Boost (W)", "GPU potência — fonte e modo",
     ],
     "Memória": [
         "RAM instalada (GB)", "Tipo RAM", "Velocidade RAM", "Configuração RAM", "RAM soldada", "Slots RAM físicos",
@@ -20,11 +24,15 @@ GROUPS = {
     "Câmera e entrada": ["Webcam", "Tampa de privacidade", "Teclado ABNT2", "Teclado numérico", "Teclado retroiluminado", "Touchpad"],
     "Conectividade": [
         "Wi‑Fi", "Bluetooth", "Ethernet RJ‑45", "USB‑A", "USB‑C", "Thunderbolt / USB4", "USB‑C com vídeo",
-        "USB‑C com carregamento", "HDMI", "Leitor de cartões", "Áudio P2",
+        "USB‑C com carregamento", "USB‑C dados (Gbps)", "HDMI", "Leitor de cartões", "Áudio P2",
+        "Monitores externos (quantidade)", "Monitores externos — conexão", "Monitores externos — tela interna ativa",
+        "Monitores externos — fonte e restrições",
     ],
     "Áudio": ["Áudio / alto-falantes", "Microfones"],
-    "Bateria e energia": ["Bateria (Wh)", "Células", "Autonomia declarada", "Carregador (W)", "Carregamento USB‑C"],
-    "Dimensões e construção": ["Largura (mm)", "Profundidade (mm)", "Espessura (mm)", "Peso (kg)", "Material / construção", "Cor"],
+    "Bateria e energia": ["Bateria (Wh)", "Células", "Autonomia declarada", "Autonomia medida (h)", "Autonomia — protocolo",
+                          "Carregador (W)", "Carregamento USB‑C"],
+    "Dimensões e construção": ["Largura (mm)", "Profundidade (mm)", "Espessura (mm)", "Peso (kg)", "Material / construção", "Cor",
+                               "Ruído (dB(A))", "Ruído — protocolo"],
     "Segurança": ["TPM", "Trava de segurança", "Leitor biométrico"],
     "Observações e fontes": ["Resumo", "Destaques objetivos", "Limitações / ressalvas", "Fonte técnica principal", "Fonte complementar"],
 }
@@ -37,7 +45,12 @@ NUMERIC_FIELDS = {
     "Slots RAM físicos", "Slots RAM livres", "RAM máxima oficial (GB)", "SSD instalado (GB)", "Slots M.2 totais",
     "Slots M.2 livres", "Tela (pol.)", "Taxa de atualização (Hz)", "Brilho (nits)", "Bateria (Wh)", "Carregador (W)",
     "Largura (mm)", "Profundidade (mm)", "Espessura (mm)", "Peso (kg)",
+    "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)", "Eficiência da CPU (E)",
+    "GPU Time Spy Graphics (medido)", "GPU TGP (W)", "GPU TGP com Dynamic Boost (W)", "USB‑C dados (Gbps)",
+    "Monitores externos (quantidade)", "Autonomia medida (h)", "Ruído (dB(A))",
 }
+MONEY_FIELDS = {"Preço atual (R$)", "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)"}
+ID_COL = "ID"  # identificador estável (fora de SPEC_COLUMNS; não aparece no formulário)
 
 URL_FIELDS = {"Link do anúncio", "Fonte técnica principal", "Fonte complementar"}
 LONG_TEXT_FIELDS = {"Resumo", "Destaques objetivos", "Limitações / ressalvas", "Armazenamento máx./observação"}
@@ -57,6 +70,25 @@ FIELD_HELP = {
     "Dual-channel de fábrica": "Comece com Sim ou Não. Afeta RAM e GPU integrada.",
     "Brilho (nits)": "Número. Se houver variação (\"220 ou 250\"), o menor valor é usado.",
     "Resumo": "Texto livre exibido na página Resumo.",
+    "Frete (R$)": "0 = frete grátis confirmado. Vazio = desconhecido (o custo fica provisório).",
+    "Custos indispensáveis (R$)": "Soma do que é preciso comprar junto: licença, adaptador, dock. 0 = nada a comprar "
+                                  "(ou acessório que você já tem). Vazio = desconhecido.",
+    "Detalhe dos custos": "Ex.: \"licença Windows R$ 0 (incluída); adaptador USB-C/HDMI R$ 80; dock já possuído\".",
+    "Descontos confirmados (R$)": "Só descontos confirmados e aplicáveis (cupom válido, Pix). Vazio = nenhum.",
+    "Condição": "Novo, Usado ou Recondicionado.",
+    "Licença do sistema": "De fábrica, Orçada (incluída em Custos indispensáveis) ou Não.",
+    "Garantia informada": "Ex.: \"12 meses\". Escreva \"confirmar\" se o prazo vier de dado de família.",
+    "Suporte (modalidade)": "No local, Assistência autorizada, Envio ou Sem suporte confirmado.",
+    "Eficiência da CPU (E)": "Trabalho por energia da CPU no mesmo ensaio (1/J por tarefa, ou tarefas/s ÷ W). Não use PassMark/TDP.",
+    "Eficiência da CPU — protocolo": "Tarefa, versão, modo, duração, escopo da medição e fonte. Deve coincidir com o protocolo de referência.",
+    "GPU Time Spy Graphics (medido)": "Graphics Score do 3DMark Time Spy medido NESTE notebook (não a pontuação total).",
+    "GPU TGP (W)": "Potência da GPU dedicada declarada para esta configuração.",
+    "USB‑C dados (Gbps)": "Taxa de dados da melhor porta USB‑C: 0,48 (USB 2.0), 5, 10, 20 ou 40.",
+    "Monitores externos (quantidade)": "Telas externas independentes simultâneas, em modo estendido, confirmadas pelo fabricante.",
+    "Monitores externos — conexão": "Direta, Adaptador simples, Dock nativo ou Driver USB (DisplayLink).",
+    "Monitores externos — tela interna ativa": "Sim se a quantidade acima vale com a tela do notebook ligada.",
+    "Autonomia medida (h)": "Só ensaio com protocolo comum (carga, brilho, modo de energia). Não use autonomia declarada.",
+    "Ruído (dB(A))": "Medição com distância, ruído de fundo, perfil de energia e tarefa iguais aos do protocolo.",
 }
 
 # Fontes das notas de referência de CPU (PassMark, médias consultadas em out/2026).

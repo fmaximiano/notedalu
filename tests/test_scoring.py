@@ -105,7 +105,8 @@ def test_ram_ceiling():
 def test_dataset_integrity():
     names = [r[MODEL_COL] for r in NOTEBOOKS]
     assert len(names) == len(set(names))
-    assert set(NOTEBOOKS[0]) == set(SPEC_COLUMNS) == {c for cols in GROUPS.values() for c in cols}
+    # A base embutida não ganhou dados inventados: os campos novos do modelo v2 ficam ausentes (N/D).
+    assert set(NOTEBOOKS[0]) <= set(SPEC_COLUMNS) == {c for cols in GROUPS.values() for c in cols}
     for c in sc.CRITERIA:
         assert all(src in SPEC_COLUMNS for src in c.sources), c.key
     for preset in sc.PRESETS.values():
@@ -155,15 +156,16 @@ def test_short_names_are_unique():
 # --- persistência -----------------------------------------------------------------
 def test_backup_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setenv("NOTEDALU_DATA_DIR", str(tmp_path))
-    state = {"inventory": rows(), "weights": sc.DEFAULT_WEIGHTS, "custom_presets": {}, "requirements": {},
-             "overrides": {}, "missing_score": 4.0}
+    from notedalu import migration
+    state = migration.default_state()
     assert storage.save(state) > 0
-    loaded, mtime = storage.load()
+    loaded, mtime, error = storage.load()
+    assert error is None
     assert loaded["inventory"][0][MODEL_COL] == state["inventory"][0][MODEL_COL] and mtime > 0
 
 
 def test_legacy_backup_and_invalid_files():
-    assert storage.parse_backup([{"Marca": "X"}]) == {"inventory": [{"Marca": "X"}]}
+    assert storage.parse_backup([{"Marca": "X"}])["inventory"][0]["Marca"] == "X"
     with pytest.raises(ValueError):
         storage.parse_backup({"foo": 1})
     with pytest.raises(ValueError):
