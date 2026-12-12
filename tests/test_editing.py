@@ -1,15 +1,15 @@
 import copy
 
-from notedalu import editing, migration
+from notedalu import editing, estado
 from notedalu.data import ID_COL
 
 
 def setup():
-    inventory = migration.default_state()["inventory"]
+    inventory = estado.default_state()["inventory"]
     return copy.deepcopy(inventory), [r[ID_COL] for r in inventory]
 
 
-def ajuste(rid, crit, nota, perfil="*"):
+def ajuste(rid, crit, nota, perfil="Equilibrado"):
     return {"versao": "2.0", "perfil": perfil, "id": rid, "criterio": crit, "nota": nota}
 
 
@@ -48,10 +48,21 @@ def test_deleted_rows_are_only_marked():
 
 def test_set_override_replaces_and_reverts_with_history():
     historico = []
-    ajustes = editing.set_override([], historico, "nb-1", "cpu", "*", 8)
-    ajustes = editing.set_override(ajustes, historico, "nb-1", "cpu", "*", 6)
+    ajustes = editing.set_override([], historico, "nb-1", "cpu", "Equilibrado", 8)
+    ajustes = editing.set_override(ajustes, historico, "nb-1", "cpu", "Equilibrado", 6)
     assert [a["nota"] for a in ajustes] == [6] and historico[-1]["nota"] == 8
     ajustes = editing.set_override(ajustes, historico, "nb-1", "cpu", "Mobilidade", 9)
-    assert len(ajustes) == 2  # escopos diferentes convivem
-    ajustes = editing.set_override(ajustes, historico, "nb-1", "cpu", "*", None)
+    assert len(ajustes) == 2  # perfis diferentes convivem
+    ajustes = editing.set_override(ajustes, historico, "nb-1", "cpu", "Equilibrado", None)
     assert [a["perfil"] for a in ajustes] == ["Mobilidade"] and historico[-1]["motivo"] == "voltou à regra automática"
+
+
+def test_edit_invalidates_only_affected_manual_notes():
+    inv, ids = setup()
+    ajustes = [ajuste(ids[0], "cpu", 9.0), ajuste(ids[0], "cpu", 4.0, "Mobilidade"), ajuste(ids[1], "cpu", 8.0),
+               ajuste(ids[0], "webcam", 6.0)]
+    historico = []
+    ajustes, *_ = editing.apply_table_changes(inv, ajustes, historico, set(), ids,
+                                              {"edited_rows": {0: {"PassMark multi": 15000.0}}})
+    assert [(a["id"], a["criterio"]) for a in ajustes] == [(ids[1], "cpu"), (ids[0], "webcam")]
+    assert {h["perfil"] for h in historico} == {"Equilibrado", "Mobilidade"}

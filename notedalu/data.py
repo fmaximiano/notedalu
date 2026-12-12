@@ -7,8 +7,7 @@ PRICE_COL = "Preço atual (R$)"
 GROUPS = {
     "Identificação": ["Marca", "Modelo / configuração", "Código / SKU", "Ano/geração aproximada", "Sistema operacional"],
     "Compra": [
-        "Preço atual (R$)", "Frete (R$)", "Custos indispensáveis (R$)", "Detalhe dos custos", "Descontos confirmados (R$)",
-        "Link do anúncio", "Condição", "Licença do sistema", "Garantia informada", "Suporte (modalidade)",
+        "Preço atual (R$)", "Link do anúncio", "Condição", "Licença do sistema", "Garantia informada", "Suporte (modalidade)",
     ],
     "Processador e gráficos": [
         "CPU", "CPU PassMark (multi)", "CPU PassMark (single)", "Eficiência da CPU (E)", "Eficiência da CPU — protocolo", "Família / geração CPU", "Arquitetura CPU", "Núcleos", "P-cores",
@@ -26,6 +25,7 @@ GROUPS = {
         "Wi‑Fi", "Bluetooth", "Ethernet RJ‑45", "USB‑A", "USB‑C", "Thunderbolt / USB4", "USB‑C com vídeo",
         "USB‑C com carregamento", "USB‑C dados (Gbps)", "HDMI", "Leitor de cartões", "Áudio P2",
         "Monitores externos (quantidade)", "Monitores externos — conexão", "Monitores externos — tela interna ativa",
+        "Monitores externos — modo de imagem", "Monitores externos — resolução máx.", "Monitores externos — Hz máx.",
         "Monitores externos — fonte e restrições",
     ],
     "Áudio": ["Áudio / alto-falantes", "Microfones"],
@@ -45,11 +45,11 @@ NUMERIC_FIELDS = {
     "Slots RAM físicos", "Slots RAM livres", "RAM máxima oficial (GB)", "SSD instalado (GB)", "Slots M.2 totais",
     "Slots M.2 livres", "Tela (pol.)", "Taxa de atualização (Hz)", "Brilho (nits)", "Bateria (Wh)", "Carregador (W)",
     "Largura (mm)", "Profundidade (mm)", "Espessura (mm)", "Peso (kg)",
-    "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)", "Eficiência da CPU (E)",
+    "Eficiência da CPU (E)", "Monitores externos — Hz máx.",
     "GPU Time Spy Graphics (medido)", "GPU TGP (W)", "GPU TGP com Dynamic Boost (W)", "USB‑C dados (Gbps)",
     "Monitores externos (quantidade)", "Autonomia medida (h)", "Ruído (dB(A))",
 }
-MONEY_FIELDS = {"Preço atual (R$)", "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)"}
+MONEY_FIELDS = {"Preço atual (R$)"}
 ID_COL = "ID"  # identificador estável (fora de SPEC_COLUMNS; não aparece no formulário)
 
 URL_FIELDS = {"Link do anúncio", "Fonte técnica principal", "Fonte complementar"}
@@ -63,20 +63,15 @@ FIELD_LABELS = {
 
 # Dicas exibidas no formulário de cadastro.
 FIELD_HELP = {
-    "Preço atual (R$)": "Aceita 3499, 3.499,90 ou 3499.90.",
+    "Preço atual (R$)": "Preço anunciado. Aceita 3499, 3.499,90 ou 3499.90. Vazio = sem preço (nota de preço N/D).",
     "CPU PassMark (multi)": "Nota 'CPU Mark' (multicore) da página da CPU em cpubenchmark.net. Vazio = referência interna ou estimativa pelo nome.",
     "CPU PassMark (single)": "Nota 'Single Thread Rating' (single core) da página da CPU em cpubenchmark.net. Vazio = referência interna ou estimativa.",
     "GPU": "GPU usada na pontuação. Vazio = dedicada, se houver; senão, a integrada.",
     "Dual-channel de fábrica": "Comece com Sim ou Não. Afeta RAM e GPU integrada.",
     "Brilho (nits)": "Número. Se houver variação (\"220 ou 250\"), o menor valor é usado.",
     "Resumo": "Texto livre exibido na página Resumo.",
-    "Frete (R$)": "0 = frete grátis confirmado. Vazio = desconhecido (o custo fica provisório).",
-    "Custos indispensáveis (R$)": "Soma do que é preciso comprar junto: licença, adaptador, dock. 0 = nada a comprar "
-                                  "(ou acessório que você já tem). Vazio = desconhecido.",
-    "Detalhe dos custos": "Ex.: \"licença Windows R$ 0 (incluída); adaptador USB-C/HDMI R$ 80; dock já possuído\".",
-    "Descontos confirmados (R$)": "Só descontos confirmados e aplicáveis (cupom válido, Pix). Vazio = nenhum.",
     "Condição": "Novo, Usado ou Recondicionado.",
-    "Licença do sistema": "De fábrica, Orçada (incluída em Custos indispensáveis) ou Não.",
+    "Licença do sistema": "De fábrica ou Não.",
     "Garantia informada": "Ex.: \"12 meses\". Escreva \"confirmar\" se o prazo vier de dado de família.",
     "Suporte (modalidade)": "No local, Assistência autorizada, Envio ou Sem suporte confirmado.",
     "Eficiência da CPU (E)": "Trabalho por energia da CPU no mesmo ensaio (1/J por tarefa, ou tarefas/s ÷ W). Não use PassMark/TDP.",
@@ -87,6 +82,9 @@ FIELD_HELP = {
     "Monitores externos (quantidade)": "Telas externas independentes simultâneas, em modo estendido, confirmadas pelo fabricante.",
     "Monitores externos — conexão": "Direta, Adaptador simples, Dock nativo ou Driver USB (DisplayLink).",
     "Monitores externos — tela interna ativa": "Sim se a quantidade acima vale com a tela do notebook ligada.",
+    "Monitores externos — modo de imagem": "Estendido (telas independentes) ou Duplicado (mesma imagem). Duplicado não conta como monitores independentes.",
+    "Monitores externos — resolução máx.": "Maior resolução comprovada para cada tela com a quantidade acima ligada. Ex.: 1920×1080.",
+    "Monitores externos — Hz máx.": "Maior frequência comprovada para cada tela nessa combinação.",
     "Autonomia medida (h)": "Só ensaio com protocolo comum (carga, brilho, modo de energia). Não use autonomia declarada.",
     "Ruído (dB(A))": "Medição com distância, ruído de fundo, perfil de energia e tarefa iguais aos do protocolo.",
 }

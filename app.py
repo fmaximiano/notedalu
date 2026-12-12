@@ -1,4 +1,4 @@
-"""Note da Lu — comparador racional de notebooks (interface Streamlit sobre o modelo de decisão v2)."""
+"""Note da Lu — comparador racional de notebooks (interface Streamlit sobre o modelo de decisão)."""
 from __future__ import annotations
 
 import copy
@@ -13,7 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from notedalu import editing
-from notedalu import migration as mg
+from notedalu import estado
 from notedalu import model as m
 from notedalu import scoring as sc
 from notedalu import storage
@@ -41,7 +41,7 @@ PRIMARY_SOURCE: dict[str, str] = {}
 for _c in m.CRITERIA:
     PRIMARY_SOURCE.setdefault(_c.sources[0], _c.key)
 ESSENTIAL_COLUMNS = set(PRIMARY_SOURCE) | {
-    "Frete (R$)", "Custos indispensáveis (R$)", "Tela (pol.)", "HDMI", "Leitor de cartões", "Sistema operacional",
+    "Tela (pol.)", "HDMI", "Leitor de cartões", "Sistema operacional",
     "Garantia informada", "Link do anúncio", "Limitações / ressalvas", "NPU", "Condição",
 }
 
@@ -50,8 +50,8 @@ ESSENTIAL_COLUMNS = set(PRIMARY_SOURCE) | {
 # Estado (sessão + arquivo)
 # ---------------------------------------------------------------------------
 def apply_state(state: dict) -> None:
-    """Carrega um estado v3 (já migrado) na sessão e descarta o estado dos widgets."""
-    state = mg.clean_v3(state)
+    """Carrega um estado na sessão e descarta o estado dos widgets."""
+    state = estado.read_state(state)
     ss = st.session_state
     for key in storage.STATE_KEYS:
         ss[key] = copy.deepcopy(state[key])
@@ -76,8 +76,9 @@ def init_state() -> None:
     if "inventory" not in ss:
         stored, mtime, error = storage.load()
         ss.read_only = error  # arquivo ilegível: nada é gravado por cima dele
-        apply_state(stored or mg.default_state())
-        ss.loaded_mtime, ss.saved = mtime, state_fingerprint() if stored else ""
+        apply_state(stored or estado.default_state())
+        # Arquivo em formato antigo ou sem referência de preços: regrava em silêncio (com cópia interna do original).
+        ss.loaded_mtime, ss.saved = mtime, state_fingerprint() if stored and storage.is_current() else ""
         return
     # Outra sessão gravou depois de nós? Recarrega, a menos que haja mudança local ainda não salva.
     disk = storage.mtime()
@@ -153,6 +154,13 @@ def cb_group(group: str, key: str) -> None:
 
 def cb_local(crit: str, key: str) -> None:
     st.session_state.perfil["locais"][crit] = float(st.session_state[key])
+
+
+def cb_zero_local(crit: str) -> None:
+    ss = st.session_state
+    ss.perfil["locais"][crit] = 0.0
+    ss.pop(f"w_l_{crit}", None)
+    toast(f"Peso de {m.CRITERIA_BY_KEY[crit].label} zerado neste perfil.", ":material/exposure_zero:")
 
 
 def cb_restore_profile() -> None:
@@ -283,7 +291,7 @@ def cb_reset_data() -> None:
     ss = st.session_state
     if not ss.get("confirm_reset"):
         return
-    apply_state(mg.default_state())
+    apply_state(estado.default_state())
     ss.confirm_reset = False
     toast("Dados originais restaurados.", ":material/restart_alt:")
 
@@ -313,6 +321,8 @@ def fmt_score(value, decimals: int = 1) -> str:
 
 
 def fmt_range(lo, hi, decimals: int = 1) -> str:
+    if lo is None or hi is None or pd.isna(lo) or pd.isna(hi):
+        return "—"
     return fmt_score(lo, decimals) if abs(float(hi) - float(lo)) < 0.05 else f"{fmt_score(lo, decimals)} a {fmt_score(hi, decimals)}"
 
 
@@ -320,10 +330,8 @@ def fmt_pct(value: float, decimals: int = 0) -> str:
     return f"{sc.fmt_num(float(value), decimals)}%"
 
 
-def fmt_cost(cost, complete: bool) -> str:
-    if cost is None or pd.isna(cost):
-        return "não informado"
-    return sc.fmt_brl(cost) + ("" if complete else " (provisório)")
+def fmt_price(price) -> str:
+    return "N/D" if price is None or pd.isna(price) else sc.fmt_brl(price)
 
 
 def safe_url(value) -> str | None:
@@ -436,7 +444,7 @@ def wrap_label(text: str, width: int) -> list[str]:
 
 def criterion_option(key: str) -> str:
     c = m.CRITERIA_BY_KEY[key]
-    return f"{c.label} ({c.group})"
+    return c.label if c.label == c.group else f"{c.label} ({c.group})"
 
 
 def safe_rule(c, P: dict) -> str:
@@ -472,6 +480,8 @@ def build_context() -> SimpleNamespace:
     ss.excluidos = [i for i in ss.excluidos if i in ids]
     excluded = set(ss.excluidos)
     rows = [r for r in inventory if r[ID_COL] not in excluded]
+    if m.reference_of(ss.referencias) is None:  # base sem referência (ex.: primeiros preços cadastrados): fixa uma vez
+        ss.referencias = estado.ensure_price_reference({"inventory": inventory, "referencias": ss.referencias})["referencias"]
     ev = m.evaluate(rows, ss.perfil, ss.requirements, ss.referencias, ss.ajustes)
     names = {r[ID_COL]: str(r[MODEL_COL]) for r in inventory}
     short = sc.short_names(inventory)
@@ -499,12 +509,19 @@ def preset_positions(ctx, profiles: dict[str, dict]) -> pd.DataFrame:
     return _positions(payload)
 
 
-def price_pending_callout(ctx, where: str = "") -> None:
+def price_callout(ctx) -> None:
+    """Explica por que há notebooks sem nota final (preço ausente) ou por que a ordem de compra está indisponível."""
     ev = ctx.ev
-    if "preco" in ev.pending_params:
-        callout("<b>Preço fora da conta.</b> A nota de preço precisa de duas referências suas: o custo que vale 10 (A) e o "
-                "que vale 5 (B). Enquanto isso, o grupo Preço não pesa e o ranking é só técnico. "
-                f"Defina em <b>Pesos › Preferências</b>{where}.", "warn")
+    if not ctx.rows or ev.W.get("preco", 0) <= 0:
+        return
+    if ev.price_ref is None:
+        callout("<b>Ordem de compra indisponível.</b> Nenhum notebook da base tem preço válido, então não há referência de "
+                "preços para a nota de preço. A comparação técnica continua disponível; cadastre os preços em Equipamentos.", "warn")
+        return
+    missing = [n for n in ev.names if pd.isna(ev.price[n])]
+    if missing:
+        callout(f"<b>{len(missing)} notebook(s) sem preço.</b> Continuam visíveis com a nota técnica, mas ficam sem nota final, "
+                "sem posição de compra e fora do pódio econômico até o preço ser cadastrado.", "warn")
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +538,7 @@ REQ_CHOICES = [  # (chave, rótulo, opções, unidade, casas decimais, ajuda); 0
     ("min_warranty", "Garantia mínima", [12, 24, 36], "meses", 0, "Prazo não informado fica A confirmar."),
 ]
 OS_OPTIONS = ["", "Windows", "macOS", "Linux", "ChromeOS"]
+MONITOR_RESOLUTIONS = ["", "1920×1080", "1920×1200", "2560×1440", "3440×1440", "3840×2160"]
 USB_LABELS = {"": "Sem exigência", "qualquer": "Aceitar carga pelo USB‑C", "adequada": "Recarga adequada pelo USB‑C"}
 
 
@@ -544,17 +562,14 @@ def render_sidebar(ctx) -> None:
     with st.sidebar:
         st.html('<div class="nd-brand"><div class="n">Note da Lu</div>'
                 '<div class="s">Comparador racional de notebooks</div></div>')
-        if ss.modelo_ativo != "v2":
-            st.caption(":material/history: Ranking anterior (modelo v1) em vigor até você revisar e adotar o modelo v2.")
-        else:
-            st.html('<div class="nd-side-h">Perfil de pesos</div>')
-            names = profile_names()
-            ss.side_profile = ss.perfil["nome"]
-            st.selectbox("Perfil de pesos", names, key="side_profile", on_change=cb_select_profile, args=("side_profile",),
-                         label_visibility="collapsed",
-                         help="O mesmo seletor da página Pesos. Trocar de perfil não altera os Requisitos mínimos.")
-            if profile_modified():
-                st.caption(":material/edit: " + ("Com alterações não salvas." if saved_profile(ss.perfil["nome"]) else "Perfil não salvo."))
+        st.html('<div class="nd-side-h">Perfil de pesos</div>')
+        names = profile_names()
+        ss.side_profile = ss.perfil["nome"]
+        st.selectbox("Perfil de pesos", names, key="side_profile", on_change=cb_select_profile, args=("side_profile",),
+                     label_visibility="collapsed",
+                     help="O mesmo seletor da página Pesos. Trocar de perfil não altera os Requisitos mínimos.")
+        if profile_modified():
+            st.caption(":material/edit: " + ("Com alterações não salvas." if saved_profile(ss.perfil["nome"]) else "Perfil não salvo."))
 
         st.html('<div class="nd-side-h">Notebooks em análise</div>')
         id_by_name = {n: i for i, n in ctx.names.items()}
@@ -593,7 +608,7 @@ def render_requirements(ctx) -> None:
         st.html(f'<div class="nd-req-status on"><b>{len(active)} {"requisito ativo" if len(active) == 1 else "requisitos ativos"}</b>'
                 f'<ul>{items}</ul><p>{esc(" · ".join(parts) or "Nenhum notebook em análise")}.</p></div>')
 
-    if ss.modelo_ativo == "v2" and ss.perfil.get("base") == m.OFFICE:
+    if ss.perfil.get("base") == m.OFFICE:
         missing = [k for k, v in m.OFFICE_SUGGESTIONS.items()
                    if (req.get(k) != v if isinstance(v, str) else (req.get(k) or 0) < v)]
         if missing:
@@ -605,10 +620,9 @@ def render_requirements(ctx) -> None:
             st.markdown("\n".join(f"- {t}" for t in m.OFFICE_TO_CONFIRM))
 
     ss["req_max_price"] = float(req["max_price"])
-    st.number_input("Custo total máximo (R$)", key="req_max_price", on_change=cb_requirement, args=("max_price",),
+    st.number_input("Preço máximo (R$)", key="req_max_price", on_change=cb_requirement, args=("max_price",),
                     min_value=0.0, step=500.0, format="%.0f",
-                    help="Preço + frete + custos indispensáveis − descontos confirmados. 0 = sem limite. "
-                         "Sem preço, ou com custo incompleto abaixo do limite, o item fica A confirmar.")
+                    help="Compara com o preço anunciado; igual ao teto atende. 0 = sem limite. Sem preço, o item fica A confirmar.")
     with st.expander("Hardware e tela", icon=":material/memory:", expanded=any(req[k] for k, *_ in REQ_CHOICES[:6])):
         for key, label, choices, unit, decimals, help_text in REQ_CHOICES[:6]:
             current = req[key]
@@ -630,6 +644,14 @@ def render_requirements(ctx) -> None:
             req_widget(st.selectbox, "monitor_mode", "Conexão aceita até", options=m.MONITOR_METHODS,
                        help="Em ordem de preferência: aceitar Dock nativo aceita também Direta e Adaptador simples.")
             req_widget(st.checkbox, "monitor_internal_on", "Com a tela do notebook ligada")
+            req_widget(st.selectbox, "monitor_resolution", "Resolução de cada monitor", options=MONITOR_RESOLUTIONS,
+                       format_func=lambda v: v or "Não informar",
+                       help="Opcional. Sem resolução e Hz, avaliam-se só a quantidade e o modo de conexão; a compatibilidade "
+                            "completa com os seus monitores fica a verificar.")
+            req_widget(st.selectbox, "monitor_hz", "Frequência de cada monitor", options=[0, 60, 75, 100, 120, 144],
+                       format_func=lambda v: f"{v} Hz" if v else "Não informar")
+            if not (req["monitor_resolution"] or req["monitor_hz"]):
+                st.caption("Avaliados só quantidade e modo de conexão. Informe resolução e Hz para conferir a compatibilidade completa.")
         req_widget(st.checkbox, "abnt2", "Exigir teclado ABNT2")
         req_widget(st.checkbox, "numpad", "Exigir teclado numérico")
     with st.expander("Compra, sistema e garantia", icon=":material/receipt_long:",
@@ -641,7 +663,7 @@ def render_requirements(ctx) -> None:
                    format_func=lambda v: v or "Sem exigência")
         if req["os"]:
             req_widget(st.checkbox, "os_factory", "Licença de fábrica",
-                       help="Desmarcado: aceita outro sistema se a licença do sistema exigido estiver orçada no custo.")
+                       help="Marcado: o sistema precisa vir licenciado de fábrica. Licença não confirmada fica A confirmar.")
         key, label, choices, unit, decimals, help_text = REQ_CHOICES[6]
         req_widget(st.selectbox, key, label, options=[0] + choices, help=help_text,
                    format_func=lambda v: req_option_label(v, unit, decimals))
@@ -656,8 +678,8 @@ def leader_band(ctx) -> str:
     ev, t = ctx.ev, ctx.table
     n = len(ctx.rows)
     counts = ev.state.value_counts() if n else pd.Series(dtype=int)
-    complete = int(ev.cost_complete.sum()) if n else 0
-    facts = [("Em análise", f"{n} de {len(ctx.ids)}"), ("Custo completo", f"{complete} de {n}"),
+    priced = int(ev.price.notna().sum()) if n else 0
+    facts = [("Em análise", f"{n} de {len(ctx.ids)}"), ("Com preço", f"{priced} de {n}"),
              ("Atendem", f"{int(counts.get(m.OK, 0))} de {n}")]
     if counts.get(m.PENDING, 0):
         facts.append(("A confirmar", str(int(counts.get(m.PENDING, 0)))))
@@ -681,11 +703,16 @@ def ranking_list(ctx) -> str:
         name = r["Notebook"]
         reasons = r["Falhas"] if r["Estado"] == m.FAIL else r["Pendências"]
         flag = "" if r["Estado"] == m.OK else " " + state_chip(r["Estado"], reasons)
+        final = pd.notna(r["Nota"])
+        if not final:
+            flag += ' <span class="nd-chip">sem nota final</span>'
+        pos = f'{r["Posição"]}º' if pd.notna(r["Posição"]) else "—"
+        width = max(0.0, min(100.0, float(r["Nota"]))) if final else 0.0
         rows.append(
-            f'<li class="{"out" if r["Estado"] == m.FAIL else ""}"><span class="pos">{r["Posição"]}º</span>'
+            f'<li class="{"out" if r["Estado"] == m.FAIL or not final else ""}"><span class="pos">{pos}</span>'
             f'<span class="who"><b>{esc(ctx.short[name])}</b> <span class="cfg">{esc(config_of(ctx.by_name[name]))}</span>{flag}</span>'
-            f'<span class="bar" aria-hidden="true"><i style="width:{max(0.0, min(100.0, float(r["Nota"] or 0))):.1f}%"></i></span>'
-            f'<span class="val">{fmt_score(r["Nota"])}</span></li>')
+            f'<span class="bar" aria-hidden="true"><i style="width:{width:.1f}%"></i></span>'
+            f'<span class="val">{fmt_score(r["Nota"]) if final else "N/D"}</span></li>')
     return f'<ol class="nd-ranklist">{"".join(rows)}</ol>'
 
 
@@ -694,21 +721,16 @@ def page_home(ctx) -> None:
            "Compare as fichas técnicas, diga o que importa para você e deixe o ranking organizar a decisão, "
            "com cada nota explicada, cada incerteza à vista e tudo ajustável.")
     st.html(leader_band(ctx))
-    price_pending_callout(ctx)
-    incomplete = [n for n in ctx.ev.names if not ctx.ev.cost_complete[n]]
-    if ctx.rows and incomplete and "preco" not in ctx.ev.pending_params:
-        callout(f"<b>{len(incomplete)} notebook(s) com custo provisório</b> (falta preço, frete ou custos indispensáveis). "
-                "Eles concorrem, mas não podem ser recomendados até completar o custo.", "warn")
-        st.page_link(PAGES["items"], label="Completar custos em Equipamentos", icon=":material/sell:")
+    price_callout(ctx)
 
     st.subheader("Como decidir em 5 passos")
     steps = [
         ("compare", "1", "Compare as fichas", "Lado a lado, só o essencial ou a ficha completa, com a nota de cada linha."),
-        (None, "2", "Defina o inegociável", "Custo máximo, RAM, monitores, sistema, garantia. Quem não atende vai para o fim; "
+        (None, "2", "Defina o inegociável", "Preço máximo, RAM, monitores, sistema, garantia. Quem não atende vai para o fim; "
                                             "quem tem dado faltando fica A confirmar."),
         ("weights", "3", "Diga o que importa", "Escolha um perfil e ajuste primeiro os grupos; depois, se quiser, cada item."),
         ("scores", "4", "Confira as notas", "Cada nota tem regra, intervalo e origem. Simule e corrija o que discordar."),
-        ("ranking", "5", "Decida", "Recomendação, intervalo de cada total, robustez entre perfis e custo-benefício."),
+        ("ranking", "5", "Decida", "Recomendação, intervalo de cada total, robustez entre perfis e preço × nota técnica."),
     ]
     with st.container(key="steps"):
         for page, num, title, text in steps:
@@ -732,6 +754,12 @@ def page_home(ctx) -> None:
 # ---------------------------------------------------------------------------
 # Comparar
 # ---------------------------------------------------------------------------
+def position_text(r) -> str:
+    if pd.isna(r["Posição"]):
+        return f'sem nota final · técnica <b>{fmt_score(r["Nota técnica"])}</b>'
+    return f'<b>{r["Posição"]}º</b> lugar, nota <b>{fmt_score(r["Nota"])}</b>'
+
+
 def spec_table_html(ctx, columns: list[str]) -> str:
     names = ctx.order
     ev, table = ctx.ev, ctx.table.set_index("Notebook")
@@ -740,7 +768,7 @@ def spec_table_html(ctx, columns: list[str]) -> str:
         r = table.loc[name]
         status = "" if r["Estado"] == m.OK else f'<div>{chip(r["Estado"].lower(), STATE_KIND[r["Estado"]])}</div>'
         head.append(f'<th scope="col"><div class="nd-h-name">{esc(ctx.short[name])}</div><div class="nd-h-sub">{esc(config_of(ctx.by_name[name]))}</div>'
-                    f'<div class="nd-h-score"><b>{r["Posição"]}º</b> lugar, nota <b>{fmt_score(r["Nota"])}</b></div>{status}</th>')
+                    f'<div class="nd-h-score">{position_text(r)}</div>{status}</th>')
     body = []
     wanted = set(columns)
     for group, cols in GROUPS.items():
@@ -769,7 +797,7 @@ def spec_table_html(ctx, columns: list[str]) -> str:
                     score, sign = ev.mid.loc[name, key], mark(ev, name, key)
                     gray = sign == "?"
                     style = f' style="background:{MISSING_BG if gray else score_tint(score)}"'
-                    badge = "?" if gray else f"{fmt_score(score)}{(' ' + sign) if sign else ''}"
+                    badge = ("N/D" if key == "preco" else "?") if gray else f"{fmt_score(score)}{(' ' + sign) if sign else ''}"
                     tip = (f"Nota {fmt_range(ev.lo.loc[name, key], ev.hi.loc[name, key])} no critério {crit_label} "
                            f"({origin_text(ev, name, key)})")
                     text = f'<div class="nd-cell"><span>{text}</span><span class="nd-badge" title="{esc(tip)}">{badge}</span></div>'
@@ -823,20 +851,27 @@ def render_duel(ctx) -> None:
         st.info("Escolha dois notebooks diferentes.")
         return
     ev = ctx.ev
+    final = bool(ev.has_final[a] and ev.has_final[b])
+    wp = float(ev.W.get("preco", 0.0))
+    scale = 1.0 if final or wp <= 0 else 1 / (1 - wp)
+    keys = ev.active if final else [k for k in ev.active if k != "preco"]
+    totals = {n: (float(ev.total[n]) if final else float(ev.technical[n])) for n in (a, b)}
+    if not final:
+        callout("Um dos dois está sem preço: o duelo compara as <b>notas técnicas</b> (sem o critério Preço).", "info")
     rows = []
-    for key in ev.active:
+    for key in keys:
         rows.append({"key": key, "Critério": m.CRITERIA_BY_KEY[key].label,
-                     "pts": float(ev.points.loc[a, key] - ev.points.loc[b, key]),
+                     "pts": float(ev.points.loc[a, key] - ev.points.loc[b, key]) * scale,
                      "A": m.spec_text(ctx.by_name[a], key), "nota A": float(ev.mid.loc[a, key]), "orig A": origin_text(ev, a, key),
                      "B": m.spec_text(ctx.by_name[b], key), "nota B": float(ev.mid.loc[b, key]), "orig B": origin_text(ev, b, key)})
     df = pd.DataFrame(rows, columns=["key", "Critério", "pts", "A", "nota A", "orig A", "B", "nota B", "orig B"])
     wins_a, wins_b = int((df["pts"] > 0.05).sum()), int((df["pts"] < -0.05).sum())
-    diff = float(ev.total[a] - ev.total[b])
+    diff = totals[a] - totals[b]
     winner = a if diff >= 0 else b
     plural = lambda k: f"melhor em {k} critério" + ("" if k == 1 else "s")  # noqa: E731
     stat_cards([
-        (f"A: {ctx.short[a]}", fmt_score(ev.total[a]), plural(wins_a)),
-        (f"B: {ctx.short[b]}", fmt_score(ev.total[b]), plural(wins_b)),
+        (f"A: {ctx.short[a]}", fmt_score(totals[a]), plural(wins_a)),
+        (f"B: {ctx.short[b]}", fmt_score(totals[b]), plural(wins_b)),
         ("Diferença", f"{fmt_score(abs(diff))} pts", f"a favor de {ctx.short[winner]}" if abs(diff) >= 0.05 else "empate"),
     ])
     shown = df[df["pts"].abs() > 0.05].sort_values("pts")
@@ -943,11 +978,26 @@ def render_profile_bar(ctx) -> None:
         base = saved_profile(name)
         st.caption(":material/edit: Alterações ainda não salvas neste perfil." if base else
                    ":material/edit: Perfil ainda não salvo: use Duplicar para guardar com um nome.")
-    if "preco" in ctx.ev.pending_params:
-        price_pending_callout(ctx)
     for text in ctx.ev.warnings:
-        if not ("preco" in ctx.ev.pending_params and text.startswith("O grupo Preço")):
-            callout(esc(text), "warn")
+        callout(esc(text), "warn")
+    render_unknown_everywhere(ctx)
+
+
+def render_unknown_everywhere(ctx) -> None:
+    """Critério com peso cujo dado falta em toda a base (não só na seleção): aviso e opção explícita de zerar o peso."""
+    ss = st.session_state
+    keys = m.unknown_across_base(ctx.inventory, ss.perfil, ss.requirements, ss.referencias)
+    for key in keys:
+        c = m.CRITERIA_BY_KEY[key]
+        c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
+        with c1:
+            callout(f"<b>{esc(c.label)}</b>: nenhum notebook cadastrado tem esse dado. Com peso, ele entra como intervalo de 0 a 10 "
+                    "em todos e só alarga a incerteza. Cadastre o dado ou zere o peso.", "warn")
+        c2.button(f"Zerar peso", key=f"w_zero_{key}", on_click=cb_zero_local, args=(key,), icon=":material/exposure_zero:",
+                  width="stretch", help=f"Põe peso 0 em {c.label} neste perfil.")
+
+
+PRICE_QUESTION = "Quanto você valoriza a economia na compra do notebook?"
 
 
 def render_groups(ctx) -> None:
@@ -966,7 +1016,11 @@ def render_groups(ctx) -> None:
                     f'{esc(g)}<span class="pct">{share * 100:.0f}%</span></div>')
             key = f"w_g_{i}"
             ss[key] = int(round(P["grupos"].get(g, 0)))
-            st.slider(g, 0, 100, key=key, on_change=cb_group, args=(g, key), label_visibility="collapsed")
+            if g == "Preço":
+                st.slider(PRICE_QUESTION, 0, 100, key=key, on_change=cb_group, args=(g, key),
+                          help="0 = o preço não pesa (a nota final é a técnica). Quanto maior, mais a economia pesa na nota final.")
+            else:
+                st.slider(g, 0, 100, key=key, on_change=cb_group, args=(g, key), label_visibility="collapsed")
             st.caption(status or f"Vale até {fmt_score(share * 100)} pontos de 100.")
     top = ctx.order[:3]
     if top and ev.active:
@@ -1023,15 +1077,9 @@ def pf(name: str) -> str:
     return f"pf_{name}_{st.session_state.pref_epoch}"
 
 
-def cb_use_price_suggestion(a: float, b: float) -> None:
-    ss = st.session_state
-    ss[pf("preco_A")], ss[pf("preco_B")] = float(round(a)), float(round(b))
-
-
-def cb_apply_prefs(params: dict, refs: dict) -> None:
+def cb_apply_prefs(params: dict) -> None:
     ss = st.session_state
     ss.perfil["params"] = params
-    ss.referencias = refs
     ss.pref_epoch += 1
     toast("Preferências aplicadas.", ":material/check:")
 
@@ -1050,26 +1098,8 @@ def render_preferences(ctx) -> None:
     ss = st.session_state
     P = copy.deepcopy(ss.perfil["params"])
     D = copy.deepcopy(P)
-    refs = dict(ss.referencias)
     st.caption("Preferências definem como cada característica vira nota (metas, faixas, tabelas). As mudanças só valem "
                "depois de <b>Aplicar</b>; antes disso, a prévia mostra o efeito no ranking.".replace("<b>", "**").replace("</b>", "**"))
-
-    with st.expander("Preço: referências A e B", icon=":material/sell:", expanded="preco" in ctx.ev.pending_params):
-        st.caption("Nota = 10 − 5 × (custo − A) ÷ (B − A), limitada a 0–10: custo A vale 10, custo B vale 5, e o dobro da "
-                   "distância vale 0. As referências valem para todos os perfis.")
-        c1, c2 = st.columns(2)
-        a = opt_number(c1, "A: custo que vale nota 10 (R$)", refs.get("preco_A"), "preco_A", step=100.0)
-        b = opt_number(c2, "B: custo que vale nota 5 (R$)", refs.get("preco_B"), "preco_B", step=100.0)
-        new_refs = {**refs, "preco_A": a, "preco_B": b}
-        if a and b and a >= b:
-            st.error("A precisa ser menor que B.")
-        sug = m.suggest_price_refs(ctx.inventory)
-        if sug:
-            st.button(f"Usar sugestão da base: A = {sc.fmt_brl(sug[0])}, B = {sc.fmt_brl(sug[1])} (percentis 25 e 75)",
-                      on_click=cb_use_price_suggestion, args=sug, key=pf("price_sug"), icon=":material/auto_fix:")
-            st.caption("A sugestão usa os custos completos de todos os notebooks cadastrados e só vale depois de Aplicar.")
-        else:
-            st.caption("Sem sugestão: são necessários ao menos dois notebooks com custo completo e diferente.")
 
     with st.expander("Desempenho", icon=":material/speed:"):
         D["cpu_single"] = st.slider("Parcela do single-core na nota de CPU", 0, 100, int(round(P.get("cpu_single", 0.4) * 100)),
@@ -1174,14 +1204,11 @@ def render_preferences(ctx) -> None:
             D["material_pref"] = None
 
     with st.expander("Sistema operacional", icon=":material/terminal:"):
-        c1, c2, c3 = st.columns(3)
+        c1, c2 = st.columns(2)
         D["so_pref"] = c1.selectbox("Sistema preferido", OS_OPTIONS, index=OS_OPTIONS.index(P.get("so_pref") or ""),
                                     format_func=lambda v: v or "A definir", key=pf("os")) or None
         D["so_aceitos"] = c2.multiselect("Alternativas aceitas (nota 5)", [o for o in OS_OPTIONS[1:] if o != D["so_pref"]],
                                          default=[o for o in (P.get("so_aceitos") or []) if o != D["so_pref"]], key=pf("os_ok"))
-        D["so_modo"] = c3.radio("Avaliar", ["original", "adaptado"], index=0 if P.get("so_modo", "original") == "original" else 1,
-                                format_func=lambda v: "Estado original" if v == "original" else "Pacote adaptado (licença orçada)",
-                                key=pf("os_mode"))
 
     with st.expander("Curvas e tabelas de nota", icon=":material/show_chart:"):
         render_curve_editor(P, D)
@@ -1197,17 +1224,14 @@ def render_preferences(ctx) -> None:
     def meaningful(d: dict) -> dict:  # None, [] e {} equivalem a "não definido"
         return {k: v for k, v in d.items() if v not in (None, [], {})}
     D = {k: v for k, v in D.items() if not (v in (None, [], {}) and k not in P and k not in m.BASE_PARAMS)}
-    changed = meaningful(D) != meaningful(P) or {k: v for k, v in new_refs.items() if v} != {k: v for k, v in refs.items() if v}
-    if not changed:
+    if meaningful(D) == meaningful(P):
         return
     st.subheader("Prévia antes de aplicar")
     candidate = {**ss.perfil, "params": D}
-    refs_ok = {k: v for k, v in new_refs.items() if v}
-    preview = m.evaluate(ctx.rows, candidate, ss.requirements, refs_ok, ss.ajustes)
+    preview = m.evaluate(ctx.rows, candidate, ss.requirements, ss.referencias, ss.ajustes)
     render_diff(ctx, ctx.ev, preview)
     c1, c2, _ = st.columns([1, 1, 3])
-    c1.button("Aplicar", type="primary", icon=":material/check:", on_click=cb_apply_prefs, args=(D, refs_ok), key=pf("apply"),
-              disabled=bool(a and b and a >= b))
+    c1.button("Aplicar", type="primary", icon=":material/check:", on_click=cb_apply_prefs, args=(D,), key=pf("apply"))
     c2.button("Descartar", icon=":material/undo:", on_click=cb_discard_prefs, key=pf("discard"))
 
 
@@ -1247,6 +1271,10 @@ def render_curve_editor(P: dict, D: dict) -> None:
         st.caption("Padrão: " + m.describe_table(m.TABLES[key]) + ".")
 
 
+def fmt_pos(value) -> str:
+    return "—" if value is None or pd.isna(value) else f"{int(value)}º"
+
+
 def render_diff(ctx, before: m.Evaluation, after: m.Evaluation) -> None:
     if before.table.empty:
         st.caption("Sem notebooks em análise para comparar.")
@@ -1254,7 +1282,7 @@ def render_diff(ctx, before: m.Evaluation, after: m.Evaluation) -> None:
     b, a = before.table.set_index("Notebook"), after.table.set_index("Notebook")
     rows = []
     for name in a.index:
-        rows.append({"Notebook": ctx.short.get(name, name), "Posição": f"{b.loc[name, 'Posição']}º → {a.loc[name, 'Posição']}º",
+        rows.append({"Notebook": ctx.short.get(name, name), "Posição": f"{fmt_pos(b.loc[name, 'Posição'])} → {fmt_pos(a.loc[name, 'Posição'])}",
                      "Nota": f"{fmt_score(b.loc[name, 'Nota'])} → {fmt_score(a.loc[name, 'Nota'])}",
                      "Δ": a.loc[name, "Nota"] - b.loc[name, "Nota"] if pd.notna(a.loc[name, "Nota"]) and pd.notna(b.loc[name, "Nota"]) else None,
                      "Estado": a.loc[name, "Estado"]})
@@ -1286,7 +1314,7 @@ def render_profile_compare(ctx) -> None:
     c2.markdown("**Ranking em cada perfil**")
     with c2:
         render_diff(ctx, ev_a, ev_b)
-    st.caption("A comparação usa os mesmos requisitos, referências de preço e notas manuais. Na coluna de variação, "
+    st.caption("A comparação usa os mesmos requisitos, a mesma referência de preços e as notas manuais de cada perfil. Na coluna de variação, "
                "o primeiro valor é o do perfil atual; o segundo, o do outro perfil.")
 
 
@@ -1305,7 +1333,7 @@ def scores_heatmap(ctx) -> go.Figure:
             gray = sign == "?"
             known_row.append(None if gray else value)
             missing_row.append(value if gray else None)
-            text_row.append("?" if gray else fmt_score(value) + (f" {sign}" if sign else ""))
+            text_row.append(("N/D" if key == "preco" else "?") if gray else fmt_score(value) + (f" {sign}" if sign else ""))
             note = ev.notes.loc[n, key]
             hover_row.append(f"{esc(m.spec_text(ctx.by_name[n], key))}<br>Intervalo: {fmt_range(ev.lo.loc[n, key], ev.hi.loc[n, key])}"
                              f" · {esc(origin_text(ev, n, key))}" + (f"<br><i>{esc(note)}</i>" if note else ""))
@@ -1336,6 +1364,47 @@ def parse_note(text) -> float | None:
         return None
 
 
+def render_price_scores(ctx) -> None:
+    ev = ctx.ev
+    M = ev.price_ref
+    if M:
+        st.markdown(f"**Como o preço vira nota.** A referência de preços da base é **{sc.fmt_brl(M)}** (a mediana dos preços "
+                    f"cadastrados). Quem custa a metade disso ({sc.fmt_brl(M / 2)}) ou menos tira 10; quem custa exatamente a "
+                    f"referência tira 5; quem custa o dobro ({sc.fmt_brl(M * 2)}) ou mais tira 0. Entre esses pontos, cada vez que o "
+                    "preço dobra a nota cai 5. Sem preço, a nota fica N/D. O preço nunca recebe nota manual.")
+    else:
+        st.markdown("**Ainda não há referência de preços**: nenhum notebook cadastrado tem preço válido. Cadastre os preços em "
+                    "Equipamentos. Enquanto isso, a comparação técnica continua disponível.")
+    data = [{"Notebook": ctx.short[n], "Preço anunciado": fmt_price(ev.price[n]),
+             "Nota de preço": fmt_score(ev.mid.loc[n, "preco"]) if pd.notna(ev.price[n]) and M else "N/D"} for n in ctx.order]
+    st.dataframe(pd.DataFrame(data), hide_index=True, width="stretch")
+
+
+def cb_refresh_price_reference() -> None:
+    ss = st.session_state
+    state, changed = estado.refresh_price_reference({"inventory": ss.inventory, "referencias": ss.referencias})
+    if changed:
+        ss.referencias = state["referencias"]
+        toast(f"Referência de preços atualizada para {sc.fmt_brl(m.reference_of(ss.referencias))}.", ":material/sell:")
+    else:
+        toast("Nenhum preço válido na base: a referência atual foi mantida.", ":material/info:")
+
+
+def render_advanced(ctx) -> None:
+    ss = st.session_state
+    with st.expander("Avançado", icon=":material/tune:", expanded=False):
+        current = m.reference_of(ss.referencias)
+        median = m.price_reference(ctx.inventory)
+        st.markdown("**Referência de preços.** É a mediana dos preços de todos os notebooks cadastrados (inclusive os fora da "
+                    "análise ou que não atendem aos requisitos), calculada uma vez e guardada. Ela não muda sozinha ao cadastrar, "
+                    "editar, filtrar ou trocar de perfil, para que a nota de um notebook não mude por causa dos outros.")
+        st.markdown(f"Referência em uso: **{sc.fmt_brl(current) if current else 'nenhuma'}** · mediana da base hoje: "
+                    f"**{sc.fmt_brl(median) if median else 'sem preços válidos'}**.")
+        st.button("Atualizar referência de preços", key="nt_refresh_ref", icon=":material/refresh:",
+                  on_click=cb_refresh_price_reference, disabled=not median or (current is not None and abs(median - current) < 0.005),
+                  help="Recalcula a mediana com os preços atuais da base. Muda a nota de preço de todos os notebooks.")
+
+
 def page_scores(ctx) -> None:
     ss = st.session_state
     header("Como cada característica foi avaliada",
@@ -1357,10 +1426,13 @@ def page_scores(ctx) -> None:
               f" · {chip('a configurar: ' + ev.pending_params[key], 'warn')}" if key in ev.pending_params else
               f" · peso final {fmt_pct(ev.W[key] * 100, 1)}")
     callout(f"<b>Regra:</b> {esc(safe_rule(crit, ss.perfil['params']))}{status}", "info")
-    profile = ss.perfil["nome"]
-    scope_labels = {"*": "todos os perfis", profile: f"só o perfil “{profile}”"}
-    scope = st.radio("Valer para", list(scope_labels), format_func=scope_labels.get, horizontal=True, key="nt_scope",
-                     help="Uma nota manual do perfil prevalece sobre a geral.")
+    if key == "preco":
+        render_price_scores(ctx)
+        render_advanced(ctx)
+        return
+    scope = profile = ss.perfil["nome"]
+    st.caption(f"Notas manuais valem só para o perfil “{profile}”, para este notebook e este critério. "
+               "Editar a especificação ligada a elas as desfaz.")
     current = {a["id"]: a["nota"] for a in ss.ajustes if a.get("criterio") == key and a.get("perfil") == scope
                and str(a.get("versao")) == m.MODEL_VERSION}
     data = []
@@ -1410,24 +1482,25 @@ def page_scores(ctx) -> None:
             st.rerun()
     in_scope = [a for a in ss.ajustes if a.get("criterio") == key and a.get("perfil") == scope]
     if in_scope and not changes:
-        if st.button(f"Voltar à regra automática neste critério ({len(in_scope)} nota(s), {scope_labels[scope]})",
+        if st.button(f"Voltar à regra automática neste critério ({len(in_scope)} nota(s) do perfil “{profile}”)",
                      icon=":material/undo:", key="nt_revert"):
             ss.ajustes = editing.retire(ss.ajustes, ss.historico_ajustes,
                                         lambda a: not (a.get("criterio") == key and a.get("perfil") == scope), "voltou à regra automática")
             ss.epoch += 1
             st.rerun()
+    render_advanced(ctx)
     if ss.historico_ajustes or ss.ajustes:
         with st.expander(f"Notas manuais ativas ({len(ss.ajustes)}) e histórico ({len(ss.historico_ajustes)})", icon=":material/history:"):
             def describe(a):
                 return {"Notebook": ctx.short_by_id.get(a.get("id"), a.get("id")),
-                        "Critério": m.CRITERIA_BY_KEY[a["criterio"]].label if a.get("criterio") in m.CRITERIA_BY_KEY else a.get("criterio_v1", a.get("criterio")),
-                        "Escopo": "todos os perfis" if a.get("perfil") == "*" else a.get("perfil"),
+                        "Critério": m.CRITERIA_BY_KEY[a["criterio"]].label if a.get("criterio") in m.CRITERIA_BY_KEY else a.get("criterio"),
+                        "Perfil": a.get("perfil"),
                         "Nota": a.get("nota"), "Quando": a.get("quando", ""), "Motivo": a.get("motivo", "")}
             if ss.ajustes:
                 st.markdown("**Ativas**")
                 st.dataframe(pd.DataFrame([describe(a) for a in ss.ajustes]).drop(columns="Motivo"), hide_index=True, width="stretch")
             if ss.historico_ajustes:
-                st.markdown("**Histórico** (substituídas, revertidas ou não migradas)")
+                st.markdown("**Histórico** (substituídas ou revertidas)")
                 st.dataframe(pd.DataFrame([describe(a) for a in reversed(ss.historico_ajustes)]), hide_index=True, width="stretch")
 
 
@@ -1450,6 +1523,7 @@ def render_group_chart(ctx, height_per_item: int = 48) -> None:
     totals = [float(ctx.ev.total[n]) for n in order]
     lo = [float(ctx.ev.total_lo[n]) for n in order]
     hi = [float(ctx.ev.total_hi[n]) for n in order]
+    hi_known = [h for h in hi if pd.notna(h)]
     fig.add_scatter(x=totals, y=labels, mode="markers", marker=dict(size=1, color=INK), showlegend=False,
                     error_x=dict(type="data", symmetric=False, array=[h - t_ for h, t_ in zip(hi, totals)],
                                  arrayminus=[t_ - l for l, t_ in zip(lo, totals)], color=INK, thickness=1.2, width=4),
@@ -1458,7 +1532,7 @@ def render_group_chart(ctx, height_per_item: int = 48) -> None:
     fig.add_scatter(x=hi, y=labels, mode="text", text=[fmt_score(v) for v in totals], textposition="middle right",
                     textfont=dict(size=13, color=INK, family=ui.font("outlier")), showlegend=False, hoverinfo="skip")
     fig.update_layout(barmode="stack", height=max(200, height_per_item * len(order) + 60), margin=dict(l=10, r=10, t=10, b=10),
-                      showlegend=False, xaxis=dict(range=[0, max(100, max(hi or [0]) + 8)], gridcolor=GRID, title=None),
+                      showlegend=False, xaxis=dict(range=[0, max(100, max(hi_known or [0]) + 8)], gridcolor=GRID, title=None),
                       yaxis=dict(automargin=True))
     plot(fig, key="contrib_chart")
 
@@ -1466,7 +1540,7 @@ def render_group_chart(ctx, height_per_item: int = 48) -> None:
 def ranking_table_html(ctx) -> str:
     t, ev = ctx.table, ctx.ev
     price_on = ev.W.get("preco", 0) > 0
-    head = ["#", "Notebook", "Estado", "Nota", "Intervalo", "Técnica", "Custo", "Cobertura"]
+    head = ["#", "Notebook", "Estado", "Nota", "Intervalo", "Técnica", "Preço", "Cobertura"]
     tips = {"Técnica": "Mesma conta sem o item Preço, renormalizada.",
             "Intervalo": "Do pior ao melhor caso para os dados incertos ou ausentes.",
             "Cobertura": "Parcela do peso apoiada em dados confirmados. Abaixo, a origem do restante: ref. = referência, "
@@ -1479,17 +1553,20 @@ def ranking_table_html(ctx) -> str:
         rest = " · ".join(f"{lbl} {s[col]:.0f}%" for col, lbl in (("referência", "ref."), ("estimado", "est."),
                                                                  ("manual", "man."), ("lacuna", "lac.")) if s[col] >= 0.5)
         reasons = r["Falhas"] if r["Estado"] == m.FAIL else r["Pendências"]
-        cost = fmt_cost(r["Custo"], r["Custo completo"]) + (" · econômico provisório" if r["Econômico provisório"] else "")
-        cells = [f'<td class="num">{r["Posição"]}º{" =" if r["Empate"] else ""}</td>',
+        final = pd.notna(r["Nota"])
+        pos = f'{r["Posição"]}º{" =" if r["Empate"] else ""}' if final else "—"
+        if not final and price_on:
+            reasons = "; ".join(x for x in ("sem preço: sem nota final", reasons) if x)
+        cells = [f'<td class="num">{pos}</td>',
                  f'<th scope="row">{esc(ctx.short[name])}<span class="sub">{esc(config_of(ctx.by_name[name]))}</span></th>',
                  f'<td>{state_chip(r["Estado"])}' + (f'<span class="sub">{esc(reasons)}</span>' if reasons else "") + "</td>",
-                 f'<td class="num score"><span class="bar"><i style="width:{max(0.0, min(100.0, float(r["Nota"] or 0))):.1f}%"></i></span>'
-                 f'{fmt_score(r["Nota"])}</td>',
+                 f'<td class="num score"><span class="bar"><i style="width:{max(0.0, min(100.0, float(r["Nota"]))) if final else 0.0:.1f}%"></i></span>'
+                 f'{fmt_score(r["Nota"]) if final else "N/D"}</td>',
                  f'<td class="num">{fmt_range(r["Mín"], r["Máx"])}</td>',
                  f'<td class="num">{fmt_score(r["Nota técnica"])}</td>',
-                 f'<td class="num">{esc(cost)}</td>' if price_on or pd.notna(r["Custo"]) else '<td class="num">—</td>',
+                 f'<td class="num">{esc(fmt_price(r["Preço"]))}</td>',
                  f'<td class="num">{fmt_pct(r["Cobertura"])}<span class="sub">{esc(rest)}</span></td>']
-        body.append(f'<tr class="{"out" if r["Estado"] == m.FAIL else ""}">{"".join(cells)}</tr>')
+        body.append(f'<tr class="{"out" if r["Estado"] == m.FAIL or not final else ""}">{"".join(cells)}</tr>')
     return (f'<div class="nd-table-wrap short"><table class="nd-rt"><thead><tr>{ths}</tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div>')
 
@@ -1503,7 +1580,7 @@ def page_ranking(ctx) -> None:
     if t.empty:
         st.info("Escolha ao menos um notebook em Notebooks em análise, no menu lateral.")
         return
-    price_pending_callout(ctx)
+    price_callout(ctx)
     if ev.recommendation:
         name = ev.recommendation
         text = f"<b>Recomendação: {esc(ctx.short[name])}.</b> "
@@ -1518,15 +1595,15 @@ def page_ranking(ctx) -> None:
     else:
         callout(f"<b>Sem recomendação.</b> {esc(ev.recommendation_note)}", "warn")
     if t["Empate"].any():
-        callout("<b>Empate exato</b> (marcado com =): a ordem segue cobertura confirmada, depois menor custo completo e, por fim, "
-                "o identificador estável do cadastro.", "info")
+        callout("<b>Empate exato</b> (marcado com =): a ordem segue a cobertura confirmada, depois o menor preço (só quando o "
+                "preço pesa) e, por fim, o identificador estável do cadastro.", "info")
 
-    podium = t.head(3)
+    podium = t[t["Nota"].notna()].head(3)
     cards = []
     for i, (_, r) in enumerate(podium.iterrows()):
         name = r["Notebook"]
         good, bad = m.strengths_weaknesses(ev, name, 2)
-        meta = (f'<dl class="nd-meta"><div><dt>Custo</dt><dd>{esc(fmt_cost(r["Custo"], r["Custo completo"]))}</dd></div>'
+        meta = (f'<dl class="nd-meta"><div><dt>Preço</dt><dd>{esc(fmt_price(r["Preço"]))}</dd></div>'
                 f'<div><dt>Intervalo</dt><dd>{fmt_range(r["Mín"], r["Máx"])}</dd></div>'
                 f'<div><dt>Técnica</dt><dd>{fmt_score(r["Nota técnica"])}</dd></div>'
                 f'<div><dt>Cobertura</dt><dd>{fmt_pct(r["Cobertura"])}</dd></div></dl>')
@@ -1537,8 +1614,9 @@ def page_ranking(ctx) -> None:
             f'<div class="sc">{fmt_score(r["Nota"])} <span>de 100</span></div>{meta}'
             + '<div class="nd-chips">' + "".join(chip("+ " + g, "good") for g in good)
             + "".join(chip("− " + b, "bad") for b in bad) + "</div></div>")
-    rest = f'<div class="nd-rest">{"".join(cards[1:])}</div>' if len(cards) > 1 else ""
-    st.html(f'<div class="nd-podium">{cards[0]}{rest}</div>')
+    if cards:
+        rest = f'<div class="nd-rest">{"".join(cards[1:])}</div>' if len(cards) > 1 else ""
+        st.html(f'<div class="nd-podium">{cards[0]}{rest}</div>')
 
     st.subheader("De onde vem cada nota")
     st.caption("Cada barra soma os pontos de cada grupo; o traço mostra o intervalo do total (pior e melhor caso dos dados incertos).")
@@ -1553,23 +1631,25 @@ def page_ranking(ctx) -> None:
 
     st.subheader("A decisão é robusta?")
     positions = preset_positions(ctx, {n: m.PRESETS[n] for n in m.PRESET_ORDER})
-    first = t.iloc[0]["Notebook"]
-    wins = int((positions.loc[first] == 1).sum())
-    kind = "good" if wins >= len(m.PRESETS) * 0.7 else "warn"
-    callout(f"<b>{esc(ctx.short[first])}</b> fica em 1º lugar em <b>{wins} de {len(m.PRESETS)}</b> perfis prontos. "
-            + ("Escolha consistente: não depende de ajuste fino dos pesos." if kind == "good"
-               else "O primeiro lugar muda conforme o perfil: vale pensar bem no que pesa mais para você."), kind)
+    ranked = t[t["Posição"].notna()]
+    if not ranked.empty:
+        first = ranked.iloc[0]["Notebook"]
+        wins = int((positions.loc[first] == 1).sum())
+        kind = "good" if wins >= len(m.PRESETS) * 0.7 else "warn"
+        callout(f"<b>{esc(ctx.short[first])}</b> fica em 1º lugar em <b>{wins} de {len(m.PRESETS)}</b> perfis prontos. "
+                + ("Escolha consistente: não depende de ajuste fino dos pesos." if kind == "good"
+                   else "O primeiro lugar muda conforme o perfil: vale pensar bem no que pesa mais para você."), kind)
     st.html(robustness_html(ctx, positions))
-    st.caption("Mesmos requisitos, referências de preço e notas manuais; muda só o perfil.")
+    st.caption("Mesmos requisitos, referência de preços e notas manuais de cada perfil; muda só o perfil. "
+               "— = sem nota final naquele perfil (falta o preço).")
     with st.expander("Ver a posição em cada perfil", icon=":material/table_chart:"):
         st.html(robustness_html(ctx, positions, detail=True))
 
-    st.subheader("Custo-benefício")
-    priced = t[t["Custo completo"] & t["Custo"].notna() & t["Nota técnica"].notna()]
+    st.subheader("Preço × nota técnica")
+    priced = t[t["Preço"].notna() & t["Nota técnica"].notna()]
     if len(priced) < 2:
-        callout("O gráfico precisa de ao menos dois notebooks com <b>custo completo</b> (preço, frete e custos indispensáveis). "
-                "Custos provisórios não entram.", "info")
-        st.page_link(PAGES["items"], label="Completar custos em Equipamentos", icon=":material/sell:")
+        callout("O gráfico precisa de ao menos dois notebooks com <b>preço</b> cadastrado.", "info")
+        st.page_link(PAGES["items"], label="Cadastrar preços em Equipamentos", icon=":material/sell:")
     else:
         render_value_chart(ctx, priced)
 
@@ -1581,10 +1661,12 @@ def robustness_html(ctx, positions: pd.DataFrame, detail: bool = False) -> str:
     for name in ctx.order:
         row = positions.loc[name]
         if detail:
-            cells = "".join(f'<td class="num{" win" if v == 1 else ""}">{int(v)}º</td>' for v in row)
+            cells = "".join(f'<td class="num{" win" if pd.notna(v) and v == 1 else ""}">{fmt_pos(v)}</td>' for v in row)
         else:
-            cells = (f'<td class="num">{int((row == 1).sum())} de {len(presets)}</td>'
-                     f'<td class="num">{int(row.min())}º</td><td class="num">{int(row.max())}º</td>')
+            known_pos = row.dropna()
+            cells = (f'<td class="num">{int((known_pos == 1).sum())} de {len(presets)}</td>'
+                     f'<td class="num">{fmt_pos(known_pos.min() if len(known_pos) else None)}</td>'
+                     f'<td class="num">{fmt_pos(known_pos.max() if len(known_pos) else None)}</td>')
         body.append(f'<tr><th scope="row">{esc(ctx.short[name])}</th>{cells}</tr>')
     ths = "".join(f'<th scope="col">{esc(h)}</th>' for h in head)
     return (f'<div class="nd-table-wrap short"><table class="nd-rt{" nd-robust" if detail else ""}"><thead><tr>{ths}</tr></thead>'
@@ -1592,7 +1674,7 @@ def robustness_html(ctx, positions: pd.DataFrame, detail: bool = False) -> str:
 
 
 def render_value_chart(ctx, priced: pd.DataFrame) -> None:
-    pts = priced.sort_values("Custo")
+    pts = priced.sort_values("Preço")
     frontier, best = [], -1.0
     for _, r in pts.iterrows():
         if r["Nota técnica"] > best + 1e-9:
@@ -1601,27 +1683,27 @@ def render_value_chart(ctx, priced: pd.DataFrame) -> None:
     on = pts["Notebook"].isin(frontier)
     fig = go.Figure()
     fr = pts[on]
-    fig.add_scatter(x=fr["Custo"], y=fr["Nota técnica"], mode="lines", line=dict(color=ui.color("accent"), width=2),
+    fig.add_scatter(x=fr["Preço"], y=fr["Nota técnica"], mode="lines", line=dict(color=ui.color("accent"), width=2),
                     hoverinfo="skip", showlegend=False)
-    for flag, name, color in ((True, "Melhor opção para o custo", ui.color("accent")), (False, "Existe opção melhor e mais barata", MUTED)):
+    for flag, name, color in ((True, "Melhor opção para o preço", ui.color("accent")), (False, "Existe opção melhor e mais barata", MUTED)):
         sub = pts[on == flag]
         if sub.empty:
             continue
-        fig.add_scatter(x=sub["Custo"], y=sub["Nota técnica"], mode="markers+text", name=name,
+        fig.add_scatter(x=sub["Preço"], y=sub["Nota técnica"], mode="markers+text", name=name,
                         text=[ctx.short[n] for n in sub["Notebook"]], textposition="top center", textfont=dict(size=12, color=INK_2),
                         marker=dict(size=13, color=color, line=dict(color=PLATE, width=2)),
-                        customdata=[[sc.fmt_brl(p), t / (p / 1000)] for p, t in zip(sub["Custo"], sub["Nota técnica"])],
+                        customdata=[[sc.fmt_brl(p), t / (p / 1000)] for p, t in zip(sub["Preço"], sub["Nota técnica"])],
                         hovertemplate="<b>%{text}</b><br>%{customdata[0]}<br>Nota técnica %{y:.1f}"
                                       "<br>%{customdata[1]:.2f} pts por R$ 1.000<extra></extra>")
-    span_x = float(pts["Custo"].max() - pts["Custo"].min()) or float(pts["Custo"].max()) * 0.1
+    span_x = float(pts["Preço"].max() - pts["Preço"].min()) or float(pts["Preço"].max()) * 0.1
     span_y = float(pts["Nota técnica"].max() - pts["Nota técnica"].min()) or 5.0
     fig.update_layout(height=460, margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h", y=-0.2, x=0),
-                      xaxis=dict(title="Custo total (R$)", gridcolor=GRID, tickprefix="R$ ", separatethousands=True, automargin=True,
-                                 range=[pts["Custo"].min() - span_x * 0.18, pts["Custo"].max() + span_x * 0.18]),
+                      xaxis=dict(title="Preço anunciado (R$)", gridcolor=GRID, tickprefix="R$ ", separatethousands=True, automargin=True,
+                                 range=[pts["Preço"].min() - span_x * 0.18, pts["Preço"].max() + span_x * 0.18]),
                       yaxis=dict(title="Nota técnica (sem preço)", gridcolor=GRID, automargin=True,
                                  range=[pts["Nota técnica"].min() - span_y * 0.15, pts["Nota técnica"].max() + span_y * 0.2]))
     plot(fig, key="value_chart")
-    st.caption("A linha liga as opções que nenhuma outra supera custando menos (fronteira de Pareto). Só entram custos completos.")
+    st.caption("A linha liga as opções que nenhuma outra supera custando menos (fronteira de Pareto). Só entram notebooks com preço.")
 
 
 # ---------------------------------------------------------------------------
@@ -1666,7 +1748,7 @@ def page_summary(ctx) -> None:
             summary = " ".join(x for x in (None if sc.is_unknown(hi) else f"{hi}.", None if sc.is_unknown(lo) else f"Atenção: {lo}.") if x) \
                 or "Sem resumo cadastrado."
         s = ev.shares.loc[name]
-        specs = [("Estado", r["Estado"]), ("Custo", fmt_cost(r["Custo"], r["Custo completo"])),
+        specs = [("Estado", r["Estado"]), ("Preço", fmt_price(r["Preço"])),
                  ("Intervalo", fmt_range(r["Mín"], r["Máx"])), ("Técnica", fmt_score(r["Nota técnica"])),
                  ("Cobertura", fmt_pct(r["Cobertura"])),
                  ("Origem do peso", f"{s['confirmado']:.0f}% conf. · {s['referência'] + s['estimado']:.0f}% ref./est. · "
@@ -1767,10 +1849,10 @@ def save_item(original_id: str | None) -> None:
 def page_items(ctx) -> None:
     ss = st.session_state
     header("Cadastro de notebooks",
-           "Cadastre, edite, atualize preços e custos e faça backup. Campos vazios viram N/D; números aceitam vírgula decimal.")
+           "Cadastre, edite, atualize preços e faça backup. Campos vazios viram N/D; números aceitam vírgula decimal.")
     if ss.get("read_only"):
         callout(f"<b>Somente leitura.</b> {esc(ss.read_only)} Corrija ou restaure o arquivo antes de editar: nada será gravado por cima.", "bad")
-    t_list, t_prices, t_form, t_backup = st.tabs([":material/list: Cadastrados", ":material/sell: Preços e custos",
+    t_list, t_prices, t_form, t_backup = st.tabs([":material/list: Cadastrados", ":material/sell: Preços",
                                                   ":material/edit: Cadastrar / editar", ":material/save: Backup"])
     with t_list:
         excluded = set(ss.excluidos)
@@ -1812,56 +1894,42 @@ def page_items(ctx) -> None:
             c2.button("Cancelar", on_click=cb_cancel_removal, key="cancel_removal")
 
     with t_prices:
-        st.caption("Custo total = preço + frete + custos indispensáveis − descontos confirmados. Frete ou custos em branco deixam o "
-                   "custo provisório: o item concorre, mas não pode ser recomendado. Aceita “incluso” ou “grátis” (vale 0).")
-        cols = [PRICE_COL, "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)"]
-        labels = {PRICE_COL: "Preço (R$)", "Frete (R$)": "Frete (R$)", "Custos indispensáveis (R$)": "Custos indisp. (R$)",
-                  "Descontos confirmados (R$)": "Descontos (R$)"}
-        def money_text(r, col):
-            v = r.get(col, "N/D")
-            if sc.is_unknown(v):
-                return ""
-            n = m.money(r, col)
-            return sc.fmt_num(n, 2) if isinstance(v, (int, float)) and n is not None else str(v)
+        st.caption("O preço anunciado é o único valor de compra considerado. Vazio = sem preço: o notebook continua na "
+                   "comparação técnica, mas fica sem nota final enquanto o preço pesar.")
         frame = pd.DataFrame([{"_id": r[ID_COL], "Notebook": ctx.short_by_id[r[ID_COL]],
-                               **{labels[c]: money_text(r, c) for c in cols},
-                               "Custo total": fmt_cost(*m.total_cost(r)[:2]),
+                               "Preço (R$)": sc.fmt_num(m.listed_price(r), 2) if m.listed_price(r) else "",
                                "Link do anúncio": safe_url(r.get("Link do anúncio")) or ""} for r in ctx.inventory])
         form = st.form(f"form_prices_{ss.epoch}", border=False)
         edited = form.data_editor(frame, hide_index=True, width="stretch", key=f"ed_prices_{ss.epoch}",
-                                  column_order=["Notebook"] + [labels[c] for c in cols] + ["Custo total", "Link do anúncio"],
-                                  disabled=["Notebook", "Custo total"],
+                                  column_order=["Notebook", "Preço (R$)", "Link do anúncio"], disabled=["Notebook"],
                                   column_config={
-                                      "Custo total": st.column_config.TextColumn(help="Calculado. Atualiza ao salvar."),
+                                      "Preço (R$)": st.column_config.TextColumn(help="Ex.: 3.499,90 ou 3499. Vazio = sem preço."),
                                       "Link do anúncio": st.column_config.LinkColumn(width="medium", validate=r"^https?://.*",
                                                                                      display_text=r"https?://(?:www\.)?([^/]+)"),
                                   })
-        if form.form_submit_button("Salvar preços, custos e links", type="primary", icon=":material/check:"):
+        if form.form_submit_button("Salvar preços e links", type="primary", icon=":material/check:"):
             invalid = []
             for _, r in edited.iterrows():
                 item = ctx.by_id.get(r["_id"])
                 if item is None:
                     continue
-                for col in cols:
-                    text = str(r[labels[col]] or "").strip()
-                    if not text:
-                        value = "N/D"
-                    elif sc.norm(text) in ("incluso", "incluído", "incluido", "grátis", "gratis"):
-                        value = text
-                    else:
-                        number = sc.parse_number(text, money=True)
-                        if number is None:
-                            invalid.append(f"{r['Notebook']} ({labels[col]})")
-                            continue
-                        value = int(number) if float(number).is_integer() else round(number, 2)
-                    ss.ajustes = editing.set_field(item, ss.ajustes, ss.historico_ajustes, col, value)
+                text = str(r["Preço (R$)"] or "").strip()
+                if not text:
+                    value = "N/D"
+                else:
+                    number = sc.parse_number(text, money=True)
+                    if number is None or number <= 0:
+                        invalid.append(r["Notebook"])
+                        continue
+                    value = int(number) if float(number).is_integer() else round(number, 2)
+                ss.ajustes = editing.set_field(item, ss.ajustes, ss.historico_ajustes, PRICE_COL, value)
                 link = str(r["Link do anúncio"] or "").strip()
                 item["Link do anúncio"] = link if safe_url(link) else "N/D"
             if invalid:
-                st.error("Valor não reconhecido em: " + ", ".join(invalid) + ". Use, por exemplo, 3.499,90.")
+                st.error("Preço não reconhecido em: " + ", ".join(invalid) + ". Use, por exemplo, 3.499,90.")
             else:
                 ss.epoch += 1
-                toast("Preços, custos e links salvos.", ":material/sell:")
+                toast("Preços e links salvos.", ":material/sell:")
                 st.rerun()
 
     with t_form:
@@ -1910,21 +1978,15 @@ def page_items(ctx) -> None:
 
 def render_backup(ctx) -> None:
     ss = st.session_state
-    st.markdown("**Backup completo** (formato 3): notebooks, perfis, requisitos, referências, notas manuais e histórico.")
+    st.markdown("**Backup completo**: notebooks, perfis, requisitos, referência de preços, notas manuais e histórico.")
     payload = json.dumps(storage.to_backup(current_state()), ensure_ascii=False, indent=1)
-    c1, c2 = st.columns(2)
-    c1.download_button("Baixar backup (JSON)", payload.encode("utf-8"), "notedalu_backup.json", "application/json",
+    st.download_button("Baixar backup (JSON)", payload.encode("utf-8"), "notedalu_backup.json", "application/json",
                        icon=":material/download:")
-    old = json.dumps(mg.to_v2(current_state()), ensure_ascii=False, indent=1)
-    c2.download_button("Exportar no formato anterior (v2)", old.encode("utf-8"), "notedalu_backup_v2.json", "application/json",
-                       icon=":material/history:", help="Para voltar à versão anterior do app sem perder cadastros. Perfis, "
-                       "requisitos novos e notas manuais por perfil não existem no formato antigo.")
-    uploaded = st.file_uploader("Restaurar backup", type=["json"],
-                                help="Aceita o formato atual, o anterior (que é migrado) e a lista antiga de notebooks.")
+    uploaded = st.file_uploader("Restaurar backup", type=["json"], help="Aceita qualquer backup do Note da Lu.")
     if uploaded is not None:
         try:
-            state, report = mg.migrate(json.load(uploaded))
-            st.info(f"Arquivo válido: {len(state['inventory'])} notebook(s). " + " ".join(report))
+            state = estado.read_state(json.load(uploaded))
+            st.info(f"Arquivo válido: {len(state['inventory'])} notebook(s).")
             if st.button("Substituir dados atuais pelo backup", type="primary", icon=":material/upload:"):
                 apply_state(state)
                 toast("Backup restaurado.", ":material/upload:")
@@ -1939,89 +2001,10 @@ def render_backup(ctx) -> None:
     if path is None:
         st.caption("A persistência em disco está desligada (NOTEDALU_PERSIST=0): faça backup para não perder alterações.")
     else:
-        st.caption(f"Os dados também são salvos automaticamente em `{path}` no servidor. Antes da primeira gravação no formato "
-                   "novo, o arquivo antigo é copiado ao lado (estado.v2-backup-….json).")
+        st.caption(f"Os dados também são salvos automaticamente em `{path}` no servidor.")
         warning = storage.ephemeral_warning()
         if warning:
             callout(esc(warning), "warn")
-
-
-# ---------------------------------------------------------------------------
-# Migração (modelo v1 → v2)
-# ---------------------------------------------------------------------------
-def page_migration(ctx) -> None:
-    ss = st.session_state
-    info = ss.migracao or {}
-    header("Novo modelo de decisão: revisar antes de adotar",
-           "Seus dados foram convertidos para o formato novo, mas o ranking anterior continua valendo até você revisar a "
-           "conversão e escolher adotar o modelo v2. Nada muda sem essa escolha.")
-    state = current_state()
-    rows = ctx.rows
-    st.subheader("Ranking anterior (modelo v1), reproduzido")
-    old = mg.legacy_ranking(state, rows)
-    if not old.empty:
-        view = old.copy()
-        view["Notebook"] = view["Notebook"].map(lambda n: ctx.short.get(n, n))
-        view["Atende"] = view["Atende"].map({True: "atende", False: "não atende"})
-        for col in ("Nota", "Nota técnica"):
-            if col in view.columns:
-                view[col] = view[col].map(fmt_score)
-        st.dataframe(view[[c for c in ("Posição", "Notebook", "Nota", "Nota técnica", "Dados conhecidos", "Atende", "Pendências")
-                           if c in view.columns]], hide_index=True, width="stretch",
-                     column_config={"Dados conhecidos": st.column_config.NumberColumn(format="%d%%")})
-    st.subheader("Conversão dos pesos")
-    report = mg.mapping_report(info.get("pesos_v1") or {})
-    accepted = set(info.get("aceitos") or [])
-    choose = []
-    frame = pd.DataFrame([{"Critério antigo": r["antigo"], "Critério novo": r["novo"], "Peso antigo": r["peso"],
-                           "Situação": "mantido" if r["tipo"] == "mantido" else "mudou de significado", "Observação": r["obs"]}
-                          for r in report])
-    st.dataframe(frame, hide_index=True, width="stretch", column_config={"Observação": st.column_config.TextColumn(width="large")})
-    st.markdown("**Critérios que mudaram de significado:** marque os que devem herdar o peso antigo. Desmarcados entram com peso 0.")
-    for r in report:
-        if r["tipo"] != "mantido":
-            if st.checkbox(f"{r['antigo']} → {r['novo']} (peso {sc.fmt_num(r['peso'], 0)})", value=r["chave"] in accepted,
-                           key=f"mg_{r['chave']}"):
-                choose.append(r["chave"])
-    adopted = mg.adopt(state, set(choose))
-    ev_new = m.evaluate(rows, adopted["perfil"], adopted["requirements"], adopted["referencias"], adopted["ajustes"])
-    st.subheader("Prévia no modelo v2")
-    share = {g: v for g, v in ev_new.effective_groups.items()}
-    st.html(composition_bar(share))
-    if not ev_new.table.empty:
-        pos_old = dict(zip(old["Notebook"], old["Posição"])) if not old.empty else {}
-        prev = ev_new.table.copy()
-        prev["Antes"] = prev["Notebook"].map(pos_old)
-        prev["Notebook"] = prev["Notebook"].map(lambda n: ctx.short.get(n, n))
-        for col in ("Nota", "Mín", "Máx"):
-            prev[col] = prev[col].map(fmt_score)
-        prev["Cobertura"] = prev["Cobertura"].map(fmt_pct)
-        st.dataframe(prev[["Posição", "Antes", "Notebook", "Estado", "Nota", "Mín", "Máx", "Cobertura"]], hide_index=True, width="stretch",
-                     column_config={"Posição": "Posição (v2)", "Antes": "Posição (v1)"})
-    notes = []
-    if "preco" in ev_new.pending_params:
-        notes.append("O preço fica fora da conta até você definir as referências A e B (Pesos › Preferências).")
-    if ss.historico_ajustes:
-        notes.append(f"{len(ss.historico_ajustes)} nota(s) manual(is) não migraram (preço ou critério que mudou de significado); "
-                     "ficam no histórico da página Notas.")
-    pending = [m.CRITERIA_BY_KEY[k].label for k in ev_new.pending_params if k != "preco"]
-    if pending:
-        notes.append("Itens que pedem configuração antes de pesar: " + ", ".join(pending) + ".")
-    for n in notes:
-        callout(esc(n), "info")
-    c1, c2 = st.columns(2)
-    if c1.button("Adotar o modelo v2", type="primary", icon=":material/check_circle:", key="mg_adopt"):
-        new = mg.adopt(state, set(choose))
-        if new["perfil"]["nome"] not in m.PRESETS:
-            new["perfis"][new["perfil"]["nome"]] = copy.deepcopy(new["perfil"])
-        apply_state(new)
-        toast("Modelo v2 adotado. O formato anterior continua exportável em Equipamentos › Backup.", ":material/check_circle:")
-        st.rerun()
-    old_payload = json.dumps(mg.to_v2(state), ensure_ascii=False, indent=1)
-    c2.download_button("Exportar no formato anterior (v2)", old_payload.encode("utf-8"), "notedalu_backup_v2.json",
-                       "application/json", icon=":material/history:")
-    st.caption("Ao gravar pela primeira vez no formato novo, o arquivo antigo é copiado no servidor (estado.v2-backup-….json). "
-               "Para reverter, restaure essa cópia ou o arquivo exportado acima numa versão anterior do app.")
 
 
 # ---------------------------------------------------------------------------
@@ -2050,15 +2033,9 @@ if st.session_state.get("read_only"):
     st.error(f"Os dados salvos não puderam ser lidos: {st.session_state.read_only} O app abriu com a base padrão em "
              "modo somente leitura; nada será gravado.", icon=":material/lock:")
 
-if st.session_state.modelo_ativo == "v1":
-    # Portão da migração: o ranking v1 vale até a adoção expressa; o cadastro e o backup continuam acessíveis.
-    MIGRATION = st.Page(lambda: page_migration(CTX), title="Migração", icon=":material/sync_alt:", default=True)
-    PAGES = {"migration": MIGRATION, "items": PAGES["items"]}
-    pages = list(PAGES.values())
-else:
-    # "/inicio" (links antigos e favoritos) leva à página inicial, sem aparecer na navegação.
-    HOME_ALIAS = st.Page(lambda: st.switch_page(PAGES["home"]), title="Início", url_path="inicio", visibility="hidden")
-    pages = list(PAGES.values()) + [HOME_ALIAS]
+# "/inicio" (links antigos e favoritos) leva à página inicial, sem aparecer na navegação.
+HOME_ALIAS = st.Page(lambda: st.switch_page(PAGES["home"]), title="Início", url_path="inicio", visibility="hidden")
+pages = list(PAGES.values()) + [HOME_ALIAS]
 
 render_sidebar(CTX)
 navigation = st.navigation(pages, position="top")

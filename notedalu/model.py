@@ -1,9 +1,9 @@
-"""Modelo de decisão v2: definições versionadas, notas com intervalo, elegibilidade e ranking.
+"""Modelo de decisão: definições versionadas, notas com intervalo, elegibilidade e ranking.
 
 Independente do Streamlit. Toda a ajuda exibida na interface é gerada a partir das estruturas
 deste módulo (curvas, tabelas de preferência, grupos e perfis), para que regra e cálculo não divirjam.
 
-Princípios (ver README, "Modelo de decisão v2"):
+Princípios (ver README, "Como a nota é calculada"):
 - Notas de 0 a 10 por curvas ABSOLUTAS (pares valor→nota com interpolação linear, limitadas aos
   extremos). Nenhuma nota depende de mínimo, máximo, média ou posição da seleção atual: acrescentar
   ou filtrar notebooks não muda a nota dos demais.
@@ -200,18 +200,11 @@ def num(row: dict, col: str) -> Optional[float]:
     return found[0] if len(found) == 1 else None
 
 
-MONEYISH = {PRICE_COL, "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)"}
+MONEYISH = {PRICE_COL}
 
 
 def money(row: dict, col: str) -> Optional[float]:
-    """Valor monetário; texto como 'incluído', 'grátis', 'já possuo' vale 0; vazio/N/D = desconhecido."""
-    value = row.get(col)
-    if is_unknown(value):
-        return None
-    s = norm(value)
-    if re.search(r"inclu|grát|grat|já poss|ja poss|sem custo|não precisa|nao precisa|^nenhum", s):
-        return 0.0
-    return parse_number(value, money=True)
+    return parse_number(row.get(col), money=True)
 
 
 def weight_kg(row: dict) -> list[float]:
@@ -256,46 +249,54 @@ class Criterion:
     example: Optional[tuple[str, str, dict, dict]] = None  # (rótulo A, rótulo B, ficha A, ficha B) para mostrar ganho
     needs: Callable[[dict], Optional[str]] = lambda p: None  # parâmetro ausente que impede a ativação
     fonte: str = ""                       # de onde vem a regra
-    legacy: Optional[str] = None          # critério v1 de mesmo significado
 
 
 # --- Preço ------------------------------------------------------------------
-def total_cost(row: dict) -> tuple[Optional[float], bool, list[str]]:
-    """(custo considerado, completo?, partes desconhecidas). Custo = preço + frete + custos − descontos confirmados."""
-    price = money(row, PRICE_COL)
-    if not price:
-        return None, False, ["preço"]
-    missing = []
-    cost = price
-    for col, label in (("Frete (R$)", "frete"), ("Custos indispensáveis (R$)", "custos indispensáveis")):
-        v = money(row, col)
-        if v is None:
-            missing.append(label)
-        else:
-            cost += v
-    discount = money(row, "Descontos confirmados (R$)") or 0.0
-    return cost - discount, not missing, missing
+def listed_price(row: dict) -> Optional[float]:
+    """Preço anunciado (único valor monetário de compra). Só valores finitos maiores que zero contam."""
+    value = parse_number(row.get(PRICE_COL), money=True)
+    if value is None or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
 
 
-def price_refs_ok(refs: dict) -> bool:
-    a, b = refs.get("preco_A"), refs.get("preco_B")
-    return bool(a and b and 0 < a < b)
+def price_reference(rows: list[dict]) -> Optional[float]:
+    """Mediana dos preços válidos de toda a base (par: média dos dois centrais; um preço: ele mesmo)."""
+    prices = sorted(p for p in (listed_price(r) for r in rows) if p is not None)
+    if not prices:
+        return None
+    mid = len(prices) // 2
+    return prices[mid] if len(prices) % 2 else (prices[mid - 1] + prices[mid]) / 2
+
+
+def valid_reference(value) -> Optional[float]:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+PRICE_REF_KEY = "preco_M"
+
+
+def reference_of(refs: dict | None) -> Optional[float]:
+    return valid_reference((refs or {}).get(PRICE_REF_KEY))
+
+
+def price_score(price: float, M: float) -> float:
+    """nota = 5 − 5·log2(P/M), limitada a 0–10: metade da referência = 10, a referência = 5, o dobro = 0."""
+    return _clip(5 - 5 * math.log2(price / M))
 
 
 def score_price(row: dict, P: dict, R: dict) -> Nota:
-    refs = R.get("_refs", {})
-    if not price_refs_ok(refs):
-        return unknown("referências A e B do preço não configuradas")
-    a, b = refs["preco_A"], refs["preco_B"]
-    cost, complete, missing = total_cost(row)
-    if cost is None:
+    M = reference_of(R.get("_refs"))
+    price = listed_price(row)
+    if M is None:
+        return unknown("sem referência de preços (nenhum preço válido na base)")
+    if price is None:
         return unknown("preço não informado")
-    value = _clip(10 - 5 * (cost - a) / (b - a))
-    if complete:
-        return exact(value, note=f"custo {fmt_brl(cost)}")
-    # Partes desconhecidas só podem aumentar o custo: a nota real fica entre 0 e a calculada.
-    return Nota(0.0, value, value, ((CONFIRMED, 0.5), (UNKNOWN, 0.5)),
-                f"custo provisório {fmt_brl(cost)}; falta {', '.join(missing)}")
+    return exact(price_score(price, M), note=f"{fmt_brl(price)} · referência {fmt_brl(M)}")
 
 
 # --- CPU ----------------------------------------------------------------------
@@ -682,22 +683,86 @@ def monitors_scenario(P: dict, R: dict) -> tuple[int, bool]:
     return int(P.get("monitores_meta") or 0), bool(P.get("monitores_interna", False))
 
 
+RESOLUTION_ALIASES = {"8k": (7680, 4320), "5k": (5120, 2880), "4k": (3840, 2160), "uhd": (3840, 2160), "qhd": (2560, 1440),
+                      "2k": (2560, 1440), "wuxga": (1920, 1200), "fhd": (1920, 1080), "full hd": (1920, 1080), "hd": (1366, 768)}
+
+
+def resolution_pixels(value) -> Optional[int]:
+    """'1920×1080', '2560 x 1440' ou apelidos (Full HD, QHD, 4K) → total de pixels."""
+    s = norm(value)
+    if is_unknown(s):
+        return None
+    m = re.search(r"(\d{3,5})\s*[x×*]\s*(\d{3,5})", s)
+    if m:
+        return int(m.group(1)) * int(m.group(2))
+    for alias, (w, h) in RESOLUTION_ALIASES.items():
+        if re.search(rf"\b{alias}\b", s):
+            return w * h
+    return None
+
+
+def monitors_duplicated(row: dict) -> Optional[bool]:
+    """True se a fonte só comprova imagem duplicada (espelhada); False se comprova telas independentes (estendido)."""
+    s = norm(row.get("Monitores externos — modo de imagem"))
+    if is_unknown(s):
+        return None
+    if re.search(r"duplic|espelh|mirror|clon", s):
+        return True
+    if re.search(r"estend|extend|independ", s):
+        return False
+    return None
+
+
+def monitors_combination(row: dict, R: dict) -> tuple[Optional[bool], str]:
+    """Resolução e Hz exigidos em Requisitos mínimos contra o máximo comprovado para a combinação de telas.
+    (True, '') comprovado · (False, motivo) falha comprovada · (None, motivo) não comprovado · (True, '') sem exigência."""
+    want_res = resolution_pixels(R.get("monitor_resolution"))
+    want_hz = float(R.get("monitor_hz") or 0)
+    if not want_res and not want_hz:
+        return True, ""
+    got_res = resolution_pixels(row.get("Monitores externos — resolução máx."))
+    got_hz = num(row, "Monitores externos — Hz máx.")
+    if want_res and got_res is not None and got_res < want_res:
+        return False, f"resolução máxima {row.get('Monitores externos — resolução máx.')} abaixo da exigida"
+    if want_hz and got_hz is not None and got_hz < want_hz:
+        return False, f"frequência máxima {fmt_num(got_hz)} Hz abaixo da exigida ({fmt_num(want_hz)} Hz)"
+    if (want_res and got_res is None) or (want_hz and got_hz is None):
+        return None, "combinação de resolução e frequência não comprovada"
+    return True, ""
+
+
+def video_output_hint(row: dict) -> bool:
+    """Há saída de vídeo, mas isso não comprova quantos monitores independentes funcionam ao mesmo tempo."""
+    return bool(yes_no(row.get("USB‑C com vídeo")) or yes_no(row.get("HDMI"))
+                or re.search(r"thunderbolt|usb4", norm(row.get("Thunderbolt / USB4"))))
+
+
 def score_monitors(row: dict, P: dict, R: dict) -> Nota:
     T = table(P, "monitores_conexao")
     target, internal = monitors_scenario(P, R)
     count = num(row, "Monitores externos (quantidade)")
+    if monitors_duplicated(row):
+        return exact(0.0, note="a fonte só comprova imagem duplicada, não telas independentes")
     if count is None:
-        return unknown("suporte a monitores externos não confirmado (portas não bastam)")
+        return unknown("saída de vídeo não comprova monitores independentes simultâneos" if video_output_hint(row)
+                       else "suporte a monitores externos não confirmado (portas não bastam)")
     internal_ok = yes_no(row.get("Monitores externos — tela interna ativa"))
     if count < target:
         return exact(0.0, note=f"{fmt_num(count)} tela(s) externa(s) < {target}")
     if internal and internal_ok is False:
         return exact(0.0, note="a quantidade só vale com a tela interna desligada")
+    combo, why = monitors_combination(row, R)
+    if combo is False:
+        return exact(0.0, note=why)
     method = monitor_method(row)
     if method is None:
         return estimate(sum(T.values()) / len(T), min(T.values()), max(T.values()),
                         "quantidade confirmada; modo de conexão desconhecido (sem presumir incompatibilidade)")
     note = f"{fmt_num(count)} tela(s), {method.lower()}"
+    if combo is None:
+        note += "; " + why
+    elif not (R.get("monitor_resolution") or R.get("monitor_hz")):
+        note += "; resolução e Hz dos seus monitores ainda a verificar"
     if internal and internal_ok is None:
         return estimate(T[method], 0, T[method], note + "; tela interna ativa não confirmada")
     return exact(T[method], note=note)
@@ -910,9 +975,7 @@ def os_license(row: dict) -> Optional[str]:
     s = norm(row.get("Licença do sistema"))
     if "fábrica" in s or "fabrica" in s:
         return "fábrica"
-    if "orçad" in s or "orcad" in s:
-        return "orçada"
-    if s.startswith(("não", "nao")):
+    if s.startswith(("não", "nao")) or re.search(r"orçad|orcad|separad|à parte|a parte", s):
         return "não"
     fam = os_family(row.get("Sistema operacional"))
     if fam in ("Windows", "macOS", "ChromeOS") and not family_hint(row.get("Sistema operacional")):
@@ -925,8 +988,6 @@ def score_os(row: dict, P: dict, R: dict) -> Nota:
     accepted = set(P.get("so_aceitos") or [])
     fam = os_family(row.get("Sistema operacional"))
     lic = os_license(row)
-    if P.get("so_modo") == "adaptado" and lic == "orçada":
-        return exact(10.0, note=f"{preferred} após adaptação (licença orçada)")
     if fam is None:
         return unknown()
     if fam == preferred:
@@ -986,20 +1047,20 @@ def rule_cpu(P: dict) -> str:
 
 
 CRITERIA: list[Criterion] = [
-    Criterion("preco", "Custo total", "Preço", (PRICE_COL, "Frete (R$)", "Custos indispensáveis (R$)", "Descontos confirmados (R$)"),
-              score_price, lambda P: "Custo = preço à vista + frete + custos indispensáveis − descontos confirmados. "
-              "Nota = clip(10 − 5·(custo − A)/(B − A), 0, 10): A é o preço excelente (nota 10), B o que ainda merece 5. "
-              "Referências fixas, iguais para todos: acrescentar uma opção mais barata não muda a nota das outras.",
-              fonte="Preferência do usuário (referências A e B)", legacy="preco"),
+    Criterion("preco", "Preço", "Preço", (PRICE_COL,), score_price,
+              lambda P: "Nota = 5 − 5·log2(P/M), limitada a 0–10. P é o preço anunciado e M a referência de preços da base "
+              "(mediana de todos os preços cadastrados, guardada e estável). Metade da referência = 10, a referência = 5, "
+              "o dobro = 0. Sem preço, a nota fica N/D (não vira 5).",
+              fonte="Preço anunciado e referência de preços da base"),
     Criterion("cpu", "Processador (CPU)", "Desempenho", ("CPU", "CPU PassMark (multi)", "CPU PassMark (single)"), score_cpu, rule_cpu,
               ("PassMark 2.200/6.300", "PassMark 3.400/14.800", {"CPU PassMark (single)": 2200, "CPU PassMark (multi)": 6300},
-               {"CPU PassMark (single)": 3400, "CPU PassMark (multi)": 14800}), fonte="cpubenchmark.net (PassMark)", legacy="cpu"),
+               {"CPU PassMark (single)": 3400, "CPU PassMark (multi)": 14800}), fonte="cpubenchmark.net (PassMark)"),
     Criterion("gpu", "Gráficos (GPU)", "Desempenho", ("GPU", "GPU Time Spy Graphics (medido)", "CPU", "Dual-channel de fábrica"),
               score_gpu, lambda P: "3DMark Time Spy Graphics Score em escala logarítmica L(x, 300, 20.000). Prioridade: medido neste "
               "notebook; depois estimativa identificada pelo modelo da GPU (±30%). Integrada: estimativa considera a configuração da "
               "RAM informada (dual-channel), sem deduzir canais por ser LPDDR. TGP não multiplica desempenho.",
               ("integrada ~1.500", "RTX 4050 ~8.700", {"GPU Time Spy Graphics (medido)": 1500}, {"GPU Time Spy Graphics (medido)": 8700}),
-              fonte="3DMark Time Spy (Graphics Score)", legacy="gpu"),
+              fonte="3DMark Time Spy (Graphics Score)"),
     Criterion("cpu_eficiencia", "Eficiência da CPU", "Desempenho", ("Eficiência da CPU (E)", "Eficiência da CPU — protocolo"),
               score_cpu_efficiency, lambda P: "Trabalho por energia da CPU no mesmo ensaio. Nota = clip(5 + 5·log2(E/E_ref), 0, 10): "
               "metade da referência = 0, igual = 5, dobro = 10. Nunca PassMark ÷ TDP; dado do aparelho inteiro não vale para a CPU. "
@@ -1012,7 +1073,7 @@ CRITERIA: list[Criterion] = [
               fonte="Ficha do fabricante"),
     Criterion("ram", "RAM instalada", "Memória", ("RAM instalada (GB)",), score_ram,
               lambda P: f"x = GB ÷ meta de conforto ({fmt_num(ram_meta(P))} GB). " + _c("ram", 2)(P),
-              ("8 GB", "16 GB", {"RAM instalada (GB)": 8}, {"RAM instalada (GB)": 16}), legacy="ram"),
+              ("8 GB", "16 GB", {"RAM instalada (GB)": 8}, {"RAM instalada (GB)": 16})),
     Criterion("ram_futura", "Prontidão para a RAM futura", "Memória",
               ("RAM instalada (GB)", "RAM máxima oficial (GB)", "Slots RAM livres", "Slots RAM físicos", "RAM soldada"),
               score_ram_future, lambda P: f"Chegar à meta futura de {fmt_num(ram_future(P))} GB: "
@@ -1030,10 +1091,10 @@ CRITERIA: list[Criterion] = [
     Criterion("ssd", "SSD instalado", "Armazenamento", ("SSD instalado (GB)",), score_ssd,
               lambda P: f"x = GB ÷ meta ({fmt_num(float(P.get('ssd_meta', 512)))} GB). " + _c("ssd", 2)(P)
               + ". Convenção: 1 TB comercial (1000 ou 1024 GB) = 1024 GB.",
-              ("256 GB", "512 GB", {"SSD instalado (GB)": 256}, {"SSD instalado (GB)": 512}), legacy="ssd"),
+              ("256 GB", "512 GB", {"SSD instalado (GB)": 256}, {"SSD instalado (GB)": 512})),
     Criterion("ssd_expansao", "Expansão de armazenamento", "Armazenamento", ("Slots M.2 livres", "Armazenamento máx./observação"),
               score_storage_expansion, _t("ssd_expansao", suffix=". Vale a melhor opção comprovada; zero slots livres não comprova "
-                                          "troca e menção genérica a SATA não comprova baia livre."), legacy="ssd_expansao"),
+                                          "troca e menção genérica a SATA não comprova baia livre.")),
     Criterion("tela_tamanho", "Tamanho da tela", "Tela", ("Tela (pol.)",), score_screen_size,
               lambda P: (f"Faixa ideal de {fmt_num(P['tela_a'], 1)} a {fmt_num(P['tela_b'], 1)} pol.; a nota cai a zero a "
                          f"{fmt_num(P['tela_t'], 1)} pol. da faixa." if P.get("tela_a") else "Faixa ideal [a, b] e distância t até zero.")
@@ -1045,18 +1106,17 @@ CRITERIA: list[Criterion] = [
                {"Resolução": "1920x1080", "Tela (pol.)": 15.6})),
     Criterion("tela_proporcao", "Proporção", "Tela", ("Proporção", "Resolução"), score_aspect,
               lambda P: describe_table(table(P, "proporcao_" + P.get("proporcao_pref", "escritorio")))
-              + ". Sem campo, deduzida dos pixels com tolerância de 1%.", legacy="tela_proporcao"),
+              + ". Sem campo, deduzida dos pixels com tolerância de 1%."),
     Criterion("tela_painel", "Tipo de painel", "Tela", ("Painel",), score_panel,
-              _t("painel", suffix=". Termos de marketing (IPS-level, WVA) não identificam a tecnologia: N/D. Brilho e cores têm critérios próprios."),
-              legacy="tela_painel"),
+              _t("painel", suffix=". Termos de marketing (IPS-level, WVA) não identificam a tecnologia: N/D. Brilho e cores têm critérios próprios.")),
     Criterion("tela_brilho", "Brilho", "Tela", ("Brilho (nits)",), score_brightness,
               lambda P: "Nits SDR. " + _c("tela_brilho")(P) + ". Pico HDR não conta.",
-              ("250 nits", "300 nits", {"Brilho (nits)": 250}, {"Brilho (nits)": 300}), legacy="tela_brilho"),
+              ("250 nits", "300 nits", {"Brilho (nits)": 250}, {"Brilho (nits)": 300})),
     Criterion("tela_cores", "Cobertura de cores", "Tela", ("Cobertura de cores",), score_color,
               lambda P: f"Cobertura do espaço {P.get('espaco_cor', 'sRGB')}. " + _c("tela_cores")(P)
-              + ". NTSC ou P3 não são convertidos; volume não é cobertura.", legacy="tela_cores"),
+              + ". NTSC ou P3 não são convertidos; volume não é cobertura."),
     Criterion("tela_hz", "Taxa de atualização", "Tela", ("Taxa de atualização (Hz)",), score_refresh,
-              lambda P: _c("tela_hz_desempenho" if P.get("hz_curva") == "desempenho" else "tela_hz")(P), legacy="tela_hz"),
+              lambda P: _c("tela_hz_desempenho" if P.get("hz_curva") == "desempenho" else "tela_hz")(P)),
     Criterion("monitores", "Monitores externos", "Conectividade",
               ("Monitores externos (quantidade)", "Monitores externos — conexão", "Monitores externos — tela interna ativa"),
               score_monitors, lambda P: "Telas externas independentes simultâneas, em modo estendido, na forma mais simples que "
@@ -1067,9 +1127,9 @@ CRITERIA: list[Criterion] = [
               ("USB‑C", "USB‑C dados (Gbps)", "Thunderbolt / USB4", "USB‑C com carregamento"), score_usb_c,
               lambda P: "Porta ausente = 0. Senão 60% dados + 40% recarga do próprio notebook. Dados: " + _c("usb_dados", 2)(P)
               + ". Recarga: " + describe_table(table(P, "usb_carga")) + ". Vídeo conta só em Monitores externos."),
-    Criterion("wifi", "Wi‑Fi", "Conectividade", ("Wi‑Fi",), score_wifi, _t("wifi", suffix="."), legacy="wifi"),
+    Criterion("wifi", "Wi‑Fi", "Conectividade", ("Wi‑Fi",), score_wifi, _t("wifi", suffix=".")),
     Criterion("rj45", "Rede cabeada (RJ‑45)", "Conectividade", ("Ethernet RJ‑45",), score_rj45,
-              lambda P: "Integrado = 10 · ausência confirmada = 0.", legacy="rj45"),
+              lambda P: "Integrado = 10 · ausência confirmada = 0."),
     Criterion("teclado_layout", "Layout do teclado", "Teclado e reuniões", ("Teclado ABNT2",), score_layout,
               lambda P: f"Layout preferido ({P.get('layout_pref') or 'a definir'}) = 10 · outro conhecido = 0. Idioma do sistema não é teclado físico.",
               needs=_needs("layout_pref", label="defina o layout preferido")),
@@ -1081,14 +1141,14 @@ CRITERIA: list[Criterion] = [
                          else "Preferência inversa: ausência = 10 · presença = 0") + ". Sem informação = N/D."),
     Criterion("webcam", "Webcam (resolução)", "Teclado e reuniões", ("Webcam",), score_webcam,
               _t("webcam", suffix=". Mede só a resolução de vídeo, não a qualidade em pouca luz."),
-              ("720p", "1080p", {"Webcam": "720p"}, {"Webcam": "1080p"}), legacy="webcam"),
+              ("720p", "1080p", {"Webcam": "720p"}, {"Webcam": "1080p"})),
     Criterion("peso", "Peso físico", "Mobilidade e conforto", ("Peso (kg)",), score_weight,
               lambda P: _c("peso", 1)(P) + ". Gramas convertidos para kg.",
-              ("1,8 kg", "1,4 kg", {"Peso (kg)": 1.8}, {"Peso (kg)": 1.4}), legacy="peso"),
+              ("1,8 kg", "1,4 kg", {"Peso (kg)": 1.8}, {"Peso (kg)": 1.4})),
     Criterion("bateria", "Bateria / autonomia", "Mobilidade e conforto", ("Bateria (Wh)", "Autonomia medida (h)"), score_battery,
               lambda P: ("Modo Autonomia medida (protocolo comum): " + _c("bateria_h", 1)(P)) if P.get("bateria_modo") == "autonomia"
               else ("Modo Capacidade: " + _c("bateria_wh")(P) + ". Wh, autonomia declarada e ensaios não se misturam."),
-              ("41 Wh", "54 Wh", {"Bateria (Wh)": 41}, {"Bateria (Wh)": 54}), legacy="bateria"),
+              ("41 Wh", "54 Wh", {"Bateria (Wh)": 41}, {"Bateria (Wh)": 54})),
     Criterion("ruido", "Ruído", "Mobilidade e conforto", ("Ruído (dB(A))", "Ruído — protocolo"), score_noise,
               lambda P: "dB(A) medidos com distância, ruído de fundo, perfil de energia e tarefa iguais. " + _c("ruido")(P) + "."),
     Criterion("material", "Material preferido", "Mobilidade e conforto", ("Material / construção",), score_material,
@@ -1097,7 +1157,7 @@ CRITERIA: list[Criterion] = [
               needs=_needs("material_pref", label="defina a nota de metal, misto e plástico")),
     Criterion("so", "Sistema operacional", "Compra e suporte", ("Sistema operacional", "Licença do sistema"), score_os,
               lambda P: f"Preferido ({P.get('so_pref') or 'a definir'}) com licença adequada = 10 · alternativa aceita = 5 · "
-              f"indesejado = 0. Modo: {'pacote adaptado' if P.get('so_modo') == 'adaptado' else 'estado original'}.",
+              "indesejado = 0. Vale o estado em que o notebook é vendido.",
               needs=_needs("so_pref", label="defina o sistema preferido")),
     Criterion("garantia", "Prazo de garantia", "Compra e suporte", ("Garantia informada",), score_warranty,
               lambda P: _c("garantia")(P) + ". Prazo não informado não vale zero.",
@@ -1144,7 +1204,7 @@ _LOCAL_EXCEPTIONS = {
 BASE_PARAMS = {
     "cpu_single": 0.40, "ram_meta": 16, "ram_futura": None, "ssd_meta": 512, "proporcao_pref": "escritorio",
     "hz_curva": "geral", "espaco_cor": "sRGB", "bateria_modo": "capacidade", "numerico_pref": "desejado",
-    "luz_pref": "desejado", "monitores_meta": None, "monitores_interna": False, "so_modo": "original",
+    "luz_pref": "desejado", "monitores_meta": None, "monitores_interna": False,
 }
 _PARAM_EXCEPTIONS = {
     OFFICE: {"cpu_single": 0.65, "monitores_meta": 2},
@@ -1179,6 +1239,9 @@ def local_label(v: float) -> str:
     return f"{v} · {LOCAL_LABELS[best]}" if best == v else f"{v}"
 
 
+RETIRED_PARAMS = {"so_modo"}  # parâmetro que não existe mais: descartado ao ler perfis salvos
+
+
 def clean_profile(raw: dict | None, fallback: str = DEFAULT_PROFILE) -> dict:
     base = PRESETS.get((raw or {}).get("base"), PRESETS[fallback])
     out = {"nome": str((raw or {}).get("nome") or base["nome"]), "base": base["base"],
@@ -1195,7 +1258,7 @@ def clean_profile(raw: dict | None, fallback: str = DEFAULT_PROFILE) -> dict:
                 out["locais"][k] = float(min(10.0, max(0.0, float(v))))
             except (TypeError, ValueError):
                 pass
-    out["params"].update({k: v for k, v in ((raw or {}).get("params") or {}).items()})
+    out["params"].update({k: v for k, v in ((raw or {}).get("params") or {}).items() if k not in RETIRED_PARAMS})
     return out
 
 
@@ -1212,7 +1275,7 @@ DEFAULT_REQUIREMENTS = {
     "max_price": 0.0, "min_ram": 0, "min_ram_ceiling": 0, "min_ssd": 0, "max_weight": 0.0,
     "min_screen": 0.0, "max_screen": 0.0, "usb_c_charge": "", "rj45": False,
     "condition": "", "os": "", "os_factory": True, "ddr_types": [], "min_monitors": 0,
-    "monitor_mode": "Dock nativo", "monitor_internal_on": False, "abnt2": False, "numpad": False, "min_warranty": 0,
+    "monitor_mode": "Dock nativo", "monitor_internal_on": False, "monitor_resolution": "", "monitor_hz": 0, "abnt2": False, "numpad": False, "min_warranty": 0,
 }
 OK, PENDING, FAIL = "Atende", "A confirmar", "Não atende"
 STATE_ORDER = {OK: 0, PENDING: 1, FAIL: 2}
@@ -1225,7 +1288,7 @@ def clean_requirements(raw: dict | None) -> dict:
             continue
         value = raw[key]
         try:
-            if key == "usb_c_charge" and isinstance(value, bool):  # formato v1: True = carga via USB‑C confirmada
+            if key == "usb_c_charge" and isinstance(value, bool):  # valor booleano: True = carga via USB‑C confirmada
                 req[key] = "qualquer" if value else ""
             elif isinstance(default, bool):
                 req[key] = bool(value)
@@ -1254,13 +1317,11 @@ def check_requirements(row: dict, req: dict) -> tuple[list[str], list[str]]:
             fails.append(f"{label} {fmt(value)}")
 
     if req["max_price"]:
-        cost, complete, missing = total_cost(row)
-        if cost is None:
+        price = listed_price(row)
+        if price is None:
             pend.append("preço não informado")
-        elif cost > req["max_price"]:
-            fails.append(f"custo {fmt_brl(cost)} acima do máximo")
-        elif not complete:
-            pend.append(f"custo provisório (falta {', '.join(missing)})")
+        elif price > req["max_price"]:
+            fails.append(f"preço {fmt_brl(price)} acima do máximo")
     need(req["min_ram"], num(row, "RAM instalada (GB)"), lambda v, l: v >= l, "RAM", lambda v: f"{fmt_num(v)} GB")
     ceiling = num(row, "RAM máxima oficial (GB)")
     installed = num(row, "RAM instalada (GB)")
@@ -1301,8 +1362,7 @@ def check_requirements(row: dict, req: dict) -> tuple[list[str], list[str]]:
         if fam is None:
             pend.append("sistema operacional não confirmado")
         elif fam != req["os"]:
-            if req["os_factory"] or lic != "orçada":
-                fails.append(f"sistema {fam}")
+            fails.append(f"sistema {fam}")
         elif req["os_factory"] and lic != "fábrica":
             (pend if lic is None else fails).append("licença de fábrica não confirmada" if lic is None else "licença não é de fábrica")
     if req["ddr_types"]:
@@ -1316,8 +1376,12 @@ def check_requirements(row: dict, req: dict) -> tuple[list[str], list[str]]:
         method = monitor_method(row)
         internal = yes_no(row.get("Monitores externos — tela interna ativa"))
         allowed = MONITOR_METHODS[:MONITOR_METHODS.index(req["monitor_mode"]) + 1] if req["monitor_mode"] in MONITOR_METHODS else MONITOR_METHODS
-        if count is None:
-            pend.append("monitores externos não confirmados")
+        combo, why = monitors_combination(row, req)
+        if monitors_duplicated(row):
+            fails.append("monitores só com imagem duplicada")
+        elif count is None:
+            pend.append("saída de vídeo não comprova monitores independentes" if video_output_hint(row)
+                        else "monitores externos não confirmados")
         elif count < req["min_monitors"]:
             fails.append(f"{fmt_num(count)} tela(s) externa(s)")
         elif method is None:
@@ -1326,6 +1390,10 @@ def check_requirements(row: dict, req: dict) -> tuple[list[str], list[str]]:
             fails.append(f"monitores só via {method.lower()}")
         elif req["monitor_internal_on"] and internal is not True:
             (pend if internal is None else fails).append("tela interna ativa não confirmada" if internal is None else "exige desligar a tela interna")
+        elif combo is False:
+            fails.append(why)
+        elif combo is None:
+            pend.append(why)
     if req["abnt2"]:
         flag = yes_no(row.get("Teclado ABNT2"))
         if flag is None or family_hint(row.get("Teclado ABNT2")):
@@ -1354,7 +1422,7 @@ def requirement_labels(req: dict) -> list[str]:
     out = []
     n = lambda v, d=0: fmt_num(float(v), d)  # noqa: E731
     if req["max_price"]:
-        out.append(f"custo total até {fmt_brl(req['max_price'])}")
+        out.append(f"preço até {fmt_brl(req['max_price'])}")
     if req["min_ram"]:
         out.append(f"RAM de {n(req['min_ram'])} GB ou mais")
     if req["min_ram_ceiling"]:
@@ -1373,12 +1441,14 @@ def requirement_labels(req: dict) -> list[str]:
     if req["condition"] == "novo":
         out.append("somente novo")
     if req["os"]:
-        out.append(f"{req['os']}" + (" com licença de fábrica" if req["os_factory"] else " (aceita adaptação orçada)"))
+        out.append(f"{req['os']}" + (" com licença de fábrica" if req["os_factory"] else ""))
     if req["ddr_types"]:
         out.append("memória " + ", ".join(req["ddr_types"]))
     if req["min_monitors"]:
         out.append(f"{req['min_monitors']} monitor(es) externo(s) até {req['monitor_mode'].lower()}"
-                   + (" com a tela interna ligada" if req["monitor_internal_on"] else ""))
+                   + (" com a tela interna ligada" if req["monitor_internal_on"] else "")
+                   + (f", {req['monitor_resolution']}" if req["monitor_resolution"] else "")
+                   + (f" a {fmt_num(req['monitor_hz'])} Hz" if req["monitor_hz"] else ""))
     if req["abnt2"]:
         out.append("teclado ABNT2")
     if req["numpad"]:
@@ -1460,8 +1530,9 @@ class Evaluation:
     state: pd.Series
     fails: dict
     pend: dict
-    cost: pd.Series
-    cost_complete: pd.Series
+    price: pd.Series             # preço anunciado (NaN quando ausente ou inválido)
+    has_final: pd.Series         # tem nota final (com preço pesando, exige preço e referência)
+    price_ref: Optional[float]   # referência de preços M usada
     suspended: dict
     pending_params: dict
     warnings: list
@@ -1508,8 +1579,6 @@ def weights(profile: dict, req: dict, refs: dict, rows: list[dict] | None = None
             missing = c.needs(P)
             if missing:
                 pending[c.key] = missing
-    if profile["locais"].get("preco", 0) > 0 and profile["grupos"].get("Preço", 0) > 0 and not price_refs_ok(refs):
-        pending["preco"] = "defina as referências A (excelente) e B (nota 5) do preço"
     warnings = []
     if rows is not None and profile["locais"].get("gpu_tgp", 0) > 0 and "gpu_tgp" not in pending:
         issue = tgp_scope_issue(rows, P)
@@ -1553,14 +1622,13 @@ def score_item(row: dict, c: Criterion, P: dict, req: dict, refs: dict) -> Nota:
 def active_overrides(overrides: list[dict] | None, profile_name: str) -> dict[tuple[str, str], float]:
     out = {}
     for o in overrides or []:
-        if str(o.get("versao")) != MODEL_VERSION or o.get("perfil") not in ("*", profile_name):
+        if str(o.get("versao")) != MODEL_VERSION or o.get("perfil") != profile_name or o.get("criterio") == "preco":
             continue
         key = (str(o.get("id")), str(o.get("criterio")))
-        if o.get("perfil") == profile_name or key not in out:  # o específico do perfil prevalece sobre o geral
-            try:
-                out[key] = _clip(float(o["nota"]))
-            except (KeyError, TypeError, ValueError):
-                pass
+        try:
+            out[key] = _clip(float(o["nota"]))
+        except (KeyError, TypeError, ValueError):
+            pass
     return out
 
 
@@ -1602,6 +1670,14 @@ def evaluate(rows: list[dict], profile: dict, req: dict | None = None, refs: dic
     total_lo = lo.mul(W, axis=1).sum(axis=1) * 10
     total_hi = hi.mul(W, axis=1).sum(axis=1) * 10
     wp = float(W.get("preco", 0.0))
+    price = pd.Series({n: listed_price(r) for n, r in zip(names, rows)}, dtype=float)
+    M = reference_of(refs)
+    has_final = pd.Series(True, index=names, dtype=bool)
+    if wp > 0:  # sem preço (ou sem referência) não há nota final nem posição de compra; a nota técnica segue disponível
+        has_final = price.notna() & (M is not None)
+        for series in (total, total_lo, total_hi):
+            series[~has_final] = float("nan")
+        points.loc[~has_final, "preco"] = float("nan")
     active = W[W > 0]
     if active.drop("preco", errors="ignore").sum() <= 0:
         technical = pd.Series(float("nan"), index=names)
@@ -1617,90 +1693,100 @@ def evaluate(rows: list[dict], profile: dict, req: dict | None = None, refs: dic
     }, index=names)
     by_name = dict(zip(names, rows))
     elig = {n: eligibility(by_name[n], req) for n in names}
-    costs = {n: total_cost(by_name[n]) for n in names}
     ev = Evaluation(profile, names, ids, W, pd.Series(profile["locais"]), share, lo, mid, hi, auto_mid, notes, status,
                     frames["conf"], manual, review, points, total, total_lo, total_hi, technical, coverage, shares,
                     pd.Series({n: elig[n][0] for n in names}, dtype=object), {n: elig[n][1] for n in names},
-                    {n: elig[n][2] for n in names}, pd.Series({n: costs[n][0] for n in names}, dtype=float),
-                    pd.Series({n: costs[n][1] for n in names}, dtype=bool), susp, pending, warnings)
+                    {n: elig[n][2] for n in names}, price, has_final, M, susp, pending, warnings)
     _rank(ev)
     return ev
 
 
 def _rank(ev: Evaluation) -> None:
+    """Ordem de compra: estado, nota final, cobertura, menor preço (só se o preço pesa) e ID estável.
+    Itens sem nota final ficam visíveis, depois dos demais, sem posição."""
     names = ev.names
     has_score = bool(ev.active)
     price_weighted = ev.W.get("preco", 0) > 0
     data = []
     for n in names:
+        final = has_score and bool(ev.has_final[n])
         data.append({
-            "Notebook": n, "ID": ev.ids[n], "Estado": ev.state[n], "Nota": float(ev.total[n]) if has_score else float("nan"),
-            "Mín": float(ev.total_lo[n]), "Máx": float(ev.total_hi[n]), "Nota técnica": float(ev.technical[n]),
-            "Custo": ev.cost[n], "Custo completo": bool(ev.cost_complete[n]),
-            "Econômico provisório": bool(price_weighted and not ev.cost_complete[n]),
+            "Notebook": n, "ID": ev.ids[n], "Estado": ev.state[n], "Nota": float(ev.total[n]) if final else float("nan"),
+            "Mín": float(ev.total_lo[n]) if final else float("nan"), "Máx": float(ev.total_hi[n]) if final else float("nan"),
+            "Nota técnica": float(ev.technical[n]), "Preço": ev.price[n],
             "Cobertura": float(ev.coverage[n]), "Falhas": "; ".join(ev.fails[n]), "Pendências": "; ".join(ev.pend[n]),
         })
-    t = pd.DataFrame(data, columns=["Notebook", "ID", "Estado", "Nota", "Mín", "Máx", "Nota técnica", "Custo", "Custo completo",
-                                    "Econômico provisório", "Cobertura", "Falhas", "Pendências"])
+    t = pd.DataFrame(data, columns=["Notebook", "ID", "Estado", "Nota", "Mín", "Máx", "Nota técnica", "Preço", "Cobertura",
+                                    "Falhas", "Pendências"])
     if t.empty:
+        t["Empate"] = pd.Series(dtype=bool)
+        t.insert(0, "Posição", pd.Series(dtype="Int64"))
         ev.table = t
         return
+    t["_final"] = t["Nota"].notna()
     t["_ord"] = t["Estado"].map(STATE_ORDER)
-    t["_score"] = -t["Nota"].fillna(0.0) if has_score else 0.0
-    t["_cost"] = t["Custo"].where(t["Custo completo"]).fillna(float("inf"))
-    # Empate real: mesmo estado e mesma nota sem arredondamento (antes do desempate).
+    t["_score"] = (-t["Nota"]).where(t["_final"], -t["Nota técnica"].fillna(0.0))
+    t["_price"] = t["Preço"].fillna(float("inf")) if price_weighted else 0.0
+    # Empate real: mesmo estado e mesma nota final sem arredondamento (antes do desempate).
     t["Empate"] = False
-    if has_score:
-        for _, grp in t.groupby("_ord"):
-            for idx, r in grp.iterrows():
-                same = grp[(grp["Nota"] - r["Nota"]).abs() < 1e-9]
-                if len(same) > 1:
-                    t.loc[idx, "Empate"] = True
-    t = t.sort_values(["_ord", "_score", "Cobertura", "_cost", "ID"], ascending=[True, True, False, True, True]).reset_index(drop=True)
-    t.insert(0, "Posição", range(1, len(t) + 1))
-    ev.table = t.drop(columns=["_ord", "_score", "_cost"])
+    for _, grp in t[t["_final"]].groupby("_ord"):
+        for idx, r in grp.iterrows():
+            if ((grp["Nota"] - r["Nota"]).abs() < 1e-9).sum() > 1:
+                t.loc[idx, "Empate"] = True
+    t = t.sort_values(["_final", "_ord", "_score", "Cobertura", "_price", "ID"],
+                      ascending=[False, True, True, False, True, True]).reset_index(drop=True)
+    counter = iter(range(1, len(t) + 1))
+    t.insert(0, "Posição", pd.array([next(counter) if f else pd.NA for f in t["_final"]], dtype="Int64"))
+    ev.table = t.drop(columns=["_final", "_ord", "_score", "_price"])
     if not has_score:
         ev.recommendation_note = "Nenhum critério ativo: dê peso a pelo menos um item para ordenar por nota."
         return
     apt = ev.table[ev.table["Estado"] == OK]
-    if not apt.empty:
-        tech = apt.dropna(subset=["Nota técnica"])
-        ev.technical_leader = tech.sort_values("Nota técnica", ascending=False).iloc[0]["Notebook"] if not tech.empty else None
-        first = apt.iloc[0]
-        others = apt.iloc[1:]
-        ev.uncertain_lead = bool(len(others) and first["Mín"] <= others["Máx"].max())
-    if apt.empty:
+    tech = apt.dropna(subset=["Nota técnica"])
+    ev.technical_leader = tech.sort_values(["Nota técnica", "ID"], ascending=[False, True]).iloc[0]["Notebook"] if not tech.empty else None
+    pool = apt[apt["Nota"].notna()]
+    if not pool.empty:
+        others = pool.iloc[1:]
+        ev.uncertain_lead = bool(len(others) and pool.iloc[0]["Mín"] <= others["Máx"].max())
+    if price_weighted and ev.price_ref is None:
+        ev.recommendation_note = ("Nenhum notebook da base tem preço válido, então não há referência de preços: a ordem de "
+                                  "compra fica indisponível. A comparação técnica continua disponível.")
+    elif apt.empty:
         ev.recommendation_note = "Nenhuma opção atende a todos os requisitos: não há recomendação de compra."
-    elif price_weighted and not apt["Custo completo"].any():
-        ev.recommendation_note = "Nenhuma opção apta tem custo completo (preço, frete e custos indispensáveis): não há recomendação de compra."
+    elif pool.empty:
+        ev.recommendation_note = "Nenhuma opção apta tem preço informado: não há recomendação de compra."
     else:
-        pool = apt[apt["Custo completo"]] if price_weighted else apt
         ev.recommendation = pool.iloc[0]["Notebook"]
-        if price_weighted and len(pool) < len(apt):
-            ev.recommendation_note = "Opções aptas com custo provisório ficaram fora da recomendação até completar o custo."
+        if len(pool) < len(apt):
+            ev.recommendation_note = "Opções aptas sem preço informado ficam fora da recomendação até o preço ser cadastrado."
 
 
 # ---------------------------------------------------------------------------
 # Apoio à interface
 # ---------------------------------------------------------------------------
-def criterion_gain(c: Criterion, profile: dict, W: pd.Series) -> Optional[tuple[str, str, float, float, float]]:
+def criterion_gain(c: Criterion, profile: dict, W: pd.Series, refs: dict | None = None) -> Optional[tuple[str, str, float, float, float]]:
     """Ganho entre duas situações concretas: (A, B, nota A, nota B, pontos de diferença no total)."""
     if not c.example:
         return None
     la, lb, a, b = c.example
     P = profile["params"]
-    na, nb = score_item(a, c, P, {}, {}), score_item(b, c, P, {}, {})
+    na, nb = score_item(a, c, P, {}, refs or {}), score_item(b, c, P, {}, refs or {})
     return la, lb, na.mid, nb.mid, 10 * float(W.get(c.key, 0.0)) * (nb.mid - na.mid)
 
 
-def suggest_price_refs(rows: list[dict]) -> Optional[tuple[float, float]]:
-    """Percentis 25 e 75 dos custos completos válidos da base inteira (sugestão; só vale após confirmação)."""
-    costs = sorted(c for c, complete, _ in (total_cost(r) for r in rows) if c and complete)
-    if len(costs) < 2:
-        return None
-    s = pd.Series(costs)
-    a, b = float(s.quantile(0.25)), float(s.quantile(0.75))
-    return (a, b) if 0 < a < b else None
+def unknown_across_base(rows: list[dict], profile: dict, req: dict | None = None, refs: dict | None = None) -> list[str]:
+    """Critérios com peso cujo dado é desconhecido em TODA a base (nunca só na seleção filtrada)."""
+    if not rows:
+        return []
+    profile = clean_profile(profile) if "params" not in (profile or {}) else profile
+    P = profile["params"]
+    out = []
+    for c in CRITERIA:
+        if c.key == "preco" or profile["locais"].get(c.key, 0) <= 0 or profile["grupos"].get(c.group, 0) <= 0 or c.needs(P):
+            continue
+        if all(score_item(r, c, P, req or {}, refs or {}).frac(UNKNOWN) >= 1.0 for r in rows):
+            out.append(c.key)
+    return out
 
 
 def strengths_weaknesses(ev: Evaluation, name: str, limit: int = 3) -> tuple[list[str], list[str]]:

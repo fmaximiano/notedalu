@@ -33,7 +33,7 @@ def retire(ajustes: list[dict], historico: list[dict], keep, motivo: str) -> lis
 
 def set_override(ajustes: list[dict], historico: list[dict], item_id: str, criterio: str, perfil: str,
                  nota: float | None) -> list[dict]:
-    """Grava (ou, com nota None, remove) a nota manual de um critério no escopo `perfil` ("*" = todos os perfis)."""
+    """Grava (ou, com nota None, remove) a nota manual de um critério do perfil indicado."""
     same = lambda a: a.get("id") == item_id and a.get("criterio") == criterio and a.get("perfil") == perfil  # noqa: E731
     ajustes = retire(ajustes, historico, lambda a: not same(a) or str(a.get("versao")) != m.MODEL_VERSION,
                      "voltou à regra automática" if nota is None else "substituída por nova nota manual")
@@ -65,7 +65,7 @@ def cell_value(field: str, value):
         return "N/D"
     if field == PRICE_COL:
         number = sc.parse_number(str(value).strip(), money=True)
-        if not number:
+        if number is None or number <= 0:  # só preço positivo vale; vazio = sem preço
             raise ValueError(str(value).strip())
         value = number
     elif field in NUMERIC_FIELDS:
