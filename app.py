@@ -714,7 +714,8 @@ def scores_heatmap(ctx) -> go.Figure:
         missing_z.append(missing_row)
         text.append(text_row)
         hover.append(hover_row)
-    x = ["<br>".join(wrap_label(ctx.short[n], 13)) for n in names]
+    # Quebra mais curta quanto mais colunas: em telas de 1366 px com o menu lateral aberto, cada coluna tem ~80 px (e ~55 px com zoom de 125%).
+    x = ["<br>".join(wrap_label(ctx.short[n], max(8, min(16, 64 // max(len(names), 1))))) for n in names]
     y = [sc.CRITERIA_BY_KEY[k].label + (" (peso 0)" if ev.weights[k] == 0 else "") for k in keys]
     common = dict(x=x, y=y, text=text, customdata=hover, texttemplate="%{text}", textfont=dict(size=12, color=INK),
                   xgap=2, ygap=2, hovertemplate="<b>%{y}</b><br>%{x}<br>%{customdata}<br>Nota: <b>%{z:.1f}</b><extra></extra>")
@@ -724,7 +725,7 @@ def scores_heatmap(ctx) -> go.Figure:
                     **common)
     fig.add_heatmap(z=missing_z, zmin=0, zmax=10, colorscale=[[0, MISSING_BG], [1, MISSING_BG]], showscale=False, **common)
     fig.update_layout(height=27 * len(keys) + 150, margin=dict(l=10, r=10, t=10, b=10),
-                      xaxis=dict(side="top", tickangle=0, automargin=True), yaxis=dict(automargin=True))
+                      xaxis=dict(side="top", tickangle=0, automargin=True, tickfont=dict(size=11)), yaxis=dict(automargin=True))
     return fig
 
 
